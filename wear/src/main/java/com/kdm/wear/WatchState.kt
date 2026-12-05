@@ -1,9 +1,14 @@
 package com.kdm.wear
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.google.android.gms.wearable.Asset
 import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataEvent
 import com.google.android.gms.wearable.DataMapItem
@@ -11,7 +16,14 @@ import com.google.android.gms.wearable.Wearable
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class WMsg(val sender: String, val body: String, val ts: Long, val mine: Boolean)
+data class WMsg(
+    val sender: String,
+    val body: String,
+    val ts: Long,
+    val mine: Boolean,
+    val liked: Boolean
+)
+
 data class WChat(
     val thread: String,
     val name: String,
@@ -24,12 +36,35 @@ object WatchState {
     var chats by mutableStateOf<List<WChat>>(emptyList())
     var openThread by mutableStateOf<String?>(null)
     var status by mutableStateOf("")
+    val avatars = mutableStateMapOf<String, ImageBitmap>()
+    var appCtx: Context? = null
+
+    fun key(thread: String): String = thread.filter { it.isLetterOrDigit() }.take(64)
 
     val dataListener = DataClient.OnDataChangedListener { events ->
         for (e in events) {
-            if (e.type == DataEvent.TYPE_CHANGED && e.dataItem.uri.path == "/state") {
-                val json = DataMapItem.fromDataItem(e.dataItem).dataMap.getString("json")
+            if (e.type != DataEvent.TYPE_CHANGED) continue
+            val path = e.dataItem.uri.path ?: continue
+            val map = DataMapItem.fromDataItem(e.dataItem).dataMap
+            if (path == "/state") {
+                val json = map.getString("json")
                 if (json != null) parse(json)
+            } else if (path.startsWith("/avatar/")) {
+                val asset = map.getAsset("img")
+                val c = appCtx
+                if (asset != null && c != null) loadAvatar(c, path, asset)
+            }
+        }
+    }
+
+    private fun loadAvatar(ctx: Context, path: String, asset: Asset) {
+        val k = path.removePrefix("/avatar/")
+        Wearable.getDataClient(ctx).getFdForAsset(asset).addOnSuccessListener { r ->
+            try {
+                val bmp = BitmapFactory.decodeStream(r.inputStream)
+                if (bmp != null) avatars[k] = bmp.asImageBitmap()
+            } catch (e: Exception) {
+                // baş harf kalır
             }
         }
     }
@@ -49,7 +84,8 @@ object WatchState {
                             m.getString("s"),
                             m.getString("b"),
                             m.getLong("ts"),
-                            m.getBoolean("m")
+                            m.getBoolean("m"),
+                            m.optBoolean("k", false)
                         )
                     )
                 }
@@ -73,9 +109,14 @@ object WatchState {
         Wearable.getDataClient(ctx).dataItems.addOnSuccessListener { buf ->
             try {
                 for (item in buf) {
-                    if (item.uri.path == "/state") {
-                        val json = DataMapItem.fromDataItem(item).dataMap.getString("json")
+                    val path = item.uri.path ?: continue
+                    val map = DataMapItem.fromDataItem(item).dataMap
+                    if (path == "/state") {
+                        val json = map.getString("json")
                         if (json != null) parse(json)
+                    } else if (path.startsWith("/avatar/")) {
+                        val asset = map.getAsset("img")
+                        if (asset != null) loadAvatar(ctx, path, asset)
                     }
                 }
             } finally {
@@ -84,19 +125,22 @@ object WatchState {
         }
     }
 
-    fun requestSync(ctx: Context) {
+    private fun send(ctx: Context, path: String, payload: ByteArray, busy: String?) {
         Wearable.getNodeClient(ctx).connectedNodes
             .addOnSuccessListener { nodes ->
                 if (nodes.isEmpty()) {
                     status = "Telefon bağlı değil"
                 } else {
+                    if (busy != null) status = busy
                     nodes.forEach { n ->
-                        Wearable.getMessageClient(ctx).sendMessage(n.id, "/sync", ByteArray(0))
+                        Wearable.getMessageClient(ctx).sendMessage(n.id, path, payload)
                     }
                 }
             }
             .addOnFailureListener { status = "Bağlantı hatası" }
     }
+
+    fun requestSync(ctx: Context) = send(ctx, "/sync", ByteArray(0), null)
 
     fun sendReply(ctx: Context, thread: String, text: String) {
         val payload = JSONObject()
@@ -104,17 +148,9 @@ object WatchState {
             .put("text", text)
             .toString()
             .toByteArray()
-        Wearable.getNodeClient(ctx).connectedNodes
-            .addOnSuccessListener { nodes ->
-                if (nodes.isEmpty()) {
-                    status = "Telefon bağlı değil"
-                } else {
-                    status = "Gönderiliyor…"
-                    nodes.forEach { n ->
-                        Wearable.getMessageClient(ctx).sendMessage(n.id, "/reply", payload)
-                    }
-                }
-            }
-            .addOnFailureListener { status = "Bağlantı hatası" }
+        send(ctx, "/reply", payload, "Gönderiliyor…")
     }
+
+    fun sendLike(ctx: Context, thread: String) =
+        send(ctx, "/like", thread.toByteArray(), null)
 }

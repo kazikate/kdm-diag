@@ -8,6 +8,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
 
@@ -32,6 +33,13 @@ class MainActivity : Activity() {
             setOnClickListener { refresh() }
         }
         val b3 = Button(this).apply {
+            text = "Test yanıtı gönder"
+            setOnClickListener {
+                val r = DmListener.sendReply(this@MainActivity, "test")
+                Toast.makeText(this@MainActivity, r, Toast.LENGTH_LONG).show()
+            }
+        }
+        val b4 = Button(this).apply {
             text = "Temizle"
             setOnClickListener {
                 getSharedPreferences("diag", MODE_PRIVATE).edit().clear().apply()
@@ -47,6 +55,7 @@ class MainActivity : Activity() {
         root.addView(b1)
         root.addView(b2)
         root.addView(b3)
+        root.addView(b4)
         root.addView(
             sv,
             LinearLayout.LayoutParams(
@@ -62,7 +71,8 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        tv.text = getSharedPreferences("diag", MODE_PRIVATE)
+        val log = getSharedPreferences("diag", MODE_PRIVATE)
             .getString("log", "Henüz Instagram bildirimi yakalanmadı.")
+        tv.text = "Yanıt hedefi: ${DmListener.lastTitle ?: "yok"}\n\n$log"
     }
 }

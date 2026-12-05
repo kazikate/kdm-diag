@@ -8,19 +8,17 @@ import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class DmListener : NotificationListenerService() {
 
     companion object {
-        var lastAction: Notification.Action? = null
-        var lastTitle: String? = null
+        private val actions = ConcurrentHashMap<String, Notification.Action>()
+        var onChange: (() -> Unit)? = null
 
-        fun sendReply(context: Context, text: String): String {
-            val a = lastAction
-                ?: return "Kayıtlı yanıt eylemi yok. Önce bir DM al."
+        fun sendReply(context: Context, thread: String, text: String): String? {
+            val a = actions[thread]
+                ?: return "Bu sohbet için yanıt eylemi yok. Yeni bir mesaj gelince açılır."
             val inputs = a.remoteInputs
             if (inputs == null || inputs.isEmpty()) return "Yanıt kutusu yok."
             return try {
@@ -29,7 +27,7 @@ class DmListener : NotificationListenerService() {
                 bundle.putCharSequence(inputs[0].resultKey, text)
                 RemoteInput.addResultsToIntent(inputs, intent, bundle)
                 a.actionIntent.send(context, 0, intent)
-                "Gönderildi: $lastTitle kişisine \"$text\""
+                null
             } catch (e: Exception) {
                 "HATA: ${e.message}"
             }
@@ -38,49 +36,42 @@ class DmListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName != "com.instagram.android") return
-        val sb = StringBuilder()
         try {
             val n = sbn.notification
-            val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-            sb.append("[$time] id=${sbn.id} tag=${sbn.tag}\n")
-            sb.append("Grup özeti: ${(n.flags and Notification.FLAG_GROUP_SUMMARY) != 0}\n")
-            val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)
-            sb.append("Başlık: $title\n")
-            sb.append("Metin: ${n.extras.getCharSequence(Notification.EXTRA_TEXT)}\n")
+            if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+            val tag = sbn.tag ?: return
+            if (!tag.startsWith("direct")) return
 
-            var found = false
+            val thread = Regex("thread_id:(\\d+)").find(tag)?.groupValues?.get(1) ?: tag
+            val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                ?: "Instagram"
 
-            val acts = n.actions
-            sb.append("Normal eylem sayısı: ${acts?.size ?: 0}\n")
-            acts?.forEach { a ->
-                val c = a.remoteInputs?.size ?: 0
-                if (c > 0) {
-                    found = true
-                    lastAction = a
-                    lastTitle = title?.toString()
+            n.actions?.forEach { a ->
+                if (a.remoteInputs?.isNotEmpty() == true) actions[thread] = a
+            }
+
+            val store = Store.get(this)
+            val style = NotificationCompat.MessagingStyle
+                .extractMessagingStyleFromNotification(n)
+            val me = style?.user?.name?.toString()
+
+            if (style != null && style.messages.isNotEmpty()) {
+                for (m in style.messages) {
+                    val body = m.text?.toString() ?: continue
+                    val pn = m.person?.name?.toString()
+                    if (pn != null && pn == me) continue
+                    val ts = if (m.timestamp > 0) m.timestamp else sbn.postTime
+                    store.add(thread, title, pn ?: title, body, ts, false)
                 }
-                sb.append("  - ${a.title} | yanıt kutusu: $c\n")
+            } else {
+                val body = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+                if (body != null) store.add(thread, title, title, body, sbn.postTime, false)
             }
 
-            val wear = NotificationCompat.WearableExtender(n).actions
-            sb.append("Saat eylem sayısı: ${wear.size}\n")
-            wear.forEach { a ->
-                val c = a.remoteInputs?.size ?: 0
-                if (c > 0) found = true
-                sb.append("  - ${a.title} | yanıt kutusu: $c\n")
-            }
-
-            sb.append(
-                if (found) "SONUÇ: YANIT EYLEMİ VAR\n"
-                else "SONUÇ: yanıt eylemi YOK\n"
-            )
+            store.purge()
+            onChange?.invoke()
         } catch (e: Exception) {
-            sb.append("HATA: ${e.message}\n")
+            // teşhis günlüğü yok, sessizce geç
         }
-        sb.append("--------\n")
-
-        val prefs = getSharedPreferences("diag", MODE_PRIVATE)
-        val old = prefs.getString("log", "") ?: ""
-        prefs.edit().putString("log", (sb.toString() + old).take(8000)).apply()
     }
 }

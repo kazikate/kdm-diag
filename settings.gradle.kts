@@ -12,4 +12,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "kdm-diag"
-include(":app")
+include(":app", ":wear")

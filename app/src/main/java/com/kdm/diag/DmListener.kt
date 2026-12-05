@@ -4,16 +4,21 @@ import android.app.Notification
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
 class DmListener : NotificationListenerService() {
 
     companion object {
         private val actions = ConcurrentHashMap<String, Notification.Action>()
+        private val likes = ConcurrentHashMap<String, Notification.Action>()
+        private val likeRegex = Regex("like|be[gğ]en|heart", RegexOption.IGNORE_CASE)
         var onChange: (() -> Unit)? = null
 
         fun sendReply(context: Context, thread: String, text: String): String? {
@@ -27,6 +32,17 @@ class DmListener : NotificationListenerService() {
                 bundle.putCharSequence(inputs[0].resultKey, text)
                 RemoteInput.addResultsToIntent(inputs, intent, bundle)
                 a.actionIntent.send(context, 0, intent)
+                null
+            } catch (e: Exception) {
+                "HATA: ${e.message}"
+            }
+        }
+
+        fun sendLike(thread: String): String? {
+            val a = likes[thread]
+                ?: return "Bu sohbet için beğeni eylemi yok. Yeni bir mesaj gelince açılır."
+            return try {
+                a.actionIntent.send()
                 null
             } catch (e: Exception) {
                 "HATA: ${e.message}"
@@ -46,9 +62,16 @@ class DmListener : NotificationListenerService() {
             val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
                 ?: "Instagram"
 
+            val others = ArrayList<Notification.Action>()
             n.actions?.forEach { a ->
-                if (a.remoteInputs?.isNotEmpty() == true) actions[thread] = a
+                if (a.remoteInputs?.isNotEmpty() == true) actions[thread] = a else others.add(a)
             }
+            val like = if (others.size == 1) {
+                others[0]
+            } else {
+                others.firstOrNull { likeRegex.containsMatchIn(it.title?.toString() ?: "") }
+            }
+            if (like != null) likes[thread] = like
 
             val store = Store.get(this)
             val style = NotificationCompat.MessagingStyle
@@ -68,10 +91,28 @@ class DmListener : NotificationListenerService() {
                 if (body != null) store.add(thread, title, title, body, sbn.postTime, false)
             }
 
+            saveAvatar(thread, n, store)
             store.purge()
             onChange?.invoke()
         } catch (e: Exception) {
-            // teşhis günlüğü yok, sessizce geç
+            // sessizce geç
+        }
+    }
+
+    private fun saveAvatar(thread: String, n: Notification, store: Store) {
+        try {
+            if (!store.avatarStale(thread)) return
+            val icon = n.getLargeIcon() ?: return
+            val d = icon.loadDrawable(this) ?: return
+            val size = 96
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            d.setBounds(0, 0, size, size)
+            d.draw(Canvas(bmp))
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            store.setAvatar(thread, out.toByteArray())
+        } catch (e: Exception) {
+            // avatar alınamazsa baş harf kalır
         }
     }
 }

@@ -4,12 +4,14 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.Handler
+import android.os.Looper
 
 data class Chat(val thread: String, val name: String, val last: String, val ts: Long)
 data class Msg(val sender: String, val body: String, val ts: Long, val mine: Boolean)
 
-class Store private constructor(ctx: Context) :
-    SQLiteOpenHelper(ctx, "kdm.db", null, 1) {
+class Store private constructor(private val app: Context) :
+    SQLiteOpenHelper(app, "kdm.db", null, 1) {
 
     companion object {
         private const val KEEP_MS = 2L * 24 * 60 * 60 * 1000
@@ -21,6 +23,14 @@ class Store private constructor(ctx: Context) :
             inst ?: synchronized(this) {
                 inst ?: Store(ctx.applicationContext).also { inst = it }
             }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val pushTask = Runnable { WatchSync.push(app) }
+
+    private fun schedulePush() {
+        handler.removeCallbacks(pushTask)
+        handler.postDelayed(pushTask, 400)
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -50,6 +60,7 @@ class Store private constructor(ctx: Context) :
             put("mine", if (mine) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("msg", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        schedulePush()
     }
 
     @Synchronized
@@ -61,6 +72,7 @@ class Store private constructor(ctx: Context) :
     @Synchronized
     fun clear() {
         writableDatabase.delete("msg", null, null)
+        schedulePush()
     }
 
     @Synchronized

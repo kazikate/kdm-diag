@@ -11,7 +11,13 @@ class ReplyService : WearableListenerService() {
         when (ev.path) {
             "/sync" -> WatchSync.push(this)
             "/reply" -> handleReply(ev)
+            "/like" -> handleLike(ev)
         }
+    }
+
+    private fun answer(ev: MessageEvent, result: String) {
+        Wearable.getMessageClient(this)
+            .sendMessage(ev.sourceNodeId, "/reply_result", result.toByteArray())
     }
 
     private fun handleReply(ev: MessageEvent) {
@@ -32,7 +38,23 @@ class ReplyService : WearableListenerService() {
         } catch (e: Exception) {
             result = "HATA: ${e.message}"
         }
-        Wearable.getMessageClient(this)
-            .sendMessage(ev.sourceNodeId, "/reply_result", result.toByteArray())
+        answer(ev, result)
+    }
+
+    private fun handleLike(ev: MessageEvent) {
+        var result = "OK"
+        try {
+            val thread = String(ev.data)
+            val err = DmListener.sendLike(thread)
+            if (err == null) {
+                Store.get(this).markLastReceivedLiked(thread)
+                DmListener.onChange?.invoke()
+            } else {
+                result = err
+            }
+        } catch (e: Exception) {
+            result = "HATA: ${e.message}"
+        }
+        answer(ev, result)
     }
 }

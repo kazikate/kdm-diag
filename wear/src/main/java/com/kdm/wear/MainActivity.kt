@@ -3,28 +3,40 @@ package com.kdm.wear
 import android.app.RemoteInput
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
@@ -41,13 +53,17 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.TitleCard
 import androidx.wear.compose.material3.dynamicColorScheme
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import androidx.wear.input.RemoteInputIntentHelper
 import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.Wearable
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
 class MainActivity : ComponentActivity() {
 
@@ -60,6 +76,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WatchState.appCtx = applicationContext
         setContent { KdmApp() }
     }
 
@@ -93,17 +110,29 @@ fun KdmApp() {
 }
 
 @Composable
-fun Avatar(name: String) {
-    Box(
-        modifier = Modifier
-            .size(32.dp)
-            .background(MaterialTheme.colorScheme.primary, CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            name.take(1).uppercase(),
-            color = MaterialTheme.colorScheme.onPrimary
+fun Avatar(name: String, thread: String, size: Dp = 32.dp) {
+    val img = WatchState.avatars[WatchState.key(thread)]
+    if (img != null) {
+        Image(
+            bitmap = img,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
         )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .background(MaterialTheme.colorScheme.primary, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                name.take(1).uppercase(),
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+        }
     }
 }
 
@@ -148,7 +177,7 @@ fun ChatListScreen() {
                         .fillMaxWidth()
                         .transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
-                    icon = { Avatar(c.name) },
+                    icon = { Avatar(c.name, c.thread) },
                     label = {
                         Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
@@ -167,6 +196,7 @@ fun ConversationScreen(chat: WChat) {
     val state = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     var pending by remember { mutableStateOf<String?>(null) }
+    val lastReceived = chat.msgs.lastOrNull { !it.mine }
 
     val typeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -234,41 +264,76 @@ fun ConversationScreen(chat: WChat) {
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec)
                 ) {
+                    Avatar(chat.name, chat.thread, 22.dp)
+                    Spacer(Modifier.width(6.dp))
                     Text(chat.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
             items(chat.msgs) { m ->
-                if (m.mine) {
+                var lastTap by remember { mutableLongStateOf(0L) }
+                val mine = m.mine
+                val shape = if (mine) {
+                    RoundedCornerShape(
+                        topStart = 18.dp, topEnd = 18.dp, bottomEnd = 4.dp, bottomStart = 18.dp
+                    )
+                } else {
+                    RoundedCornerShape(
+                        topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 4.dp
+                    )
+                }
+                val bubbleModifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (mine) 24.dp else 0.dp, end = if (mine) 0.dp else 24.dp)
+                    .wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
+                    .transformedHeight(this, spec)
+
+                val onTap = {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastTap < 450) {
+                        lastTap = 0L
+                        if (!mine) {
+                            if (m === lastReceived) {
+                                WatchState.sendLike(ctx, chat.thread)
+                            } else {
+                                WatchState.status = "Sadece son mesaj beğenilebilir"
+                            }
+                        }
+                    } else {
+                        lastTap = now
+                    }
+                }
+
+                val bubbleContent: @Composable () -> Unit = {
+                    Column(
+                        horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+                    ) {
+                        Text(m.body)
+                        Text(
+                            timeFmt.format(Date(m.ts)) + if (m.liked) "  ❤️" else "",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+
+                if (mine) {
                     Card(
-                        onClick = {},
+                        onClick = onTap,
+                        shape = shape,
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         ),
                         transformation = SurfaceTransformation(spec),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, spec)
-                    ) {
-                        Text(
-                            m.body,
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.End
-                        )
-                    }
+                        modifier = bubbleModifier
+                    ) { bubbleContent() }
                 } else {
-                    TitleCard(
-                        onClick = {},
-                        title = {
-                            Text(m.sender, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        subtitle = { Text(m.body) },
+                    Card(
+                        onClick = onTap,
+                        shape = shape,
                         transformation = SurfaceTransformation(spec),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, spec)
-                    )
+                        modifier = bubbleModifier
+                    ) { bubbleContent() }
                 }
             }
 

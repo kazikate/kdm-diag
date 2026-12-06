@@ -19,6 +19,10 @@ class DmListener : NotificationListenerService() {
         const val PREFS = "kdm"
         const val KEY_HIDE = "hide_original"
 
+        // Bildirim her geri çıktığında aynı mesajı tekrar işlememek için son imza
+        private const val SNOOZE_MS = 2000L
+        private val lastSig = ConcurrentHashMap<String, String>()
+
         private val actions = ConcurrentHashMap<String, Notification.Action>()
         private val likes = ConcurrentHashMap<String, Notification.Action>()
         private val likeRegex = Regex("like|be[gğ]en|heart", RegexOption.IGNORE_CASE)
@@ -56,10 +60,11 @@ class DmListener : NotificationListenerService() {
     private fun hideEnabled(): Boolean =
         getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_HIDE, false)
 
-    // Bildirimi silmeden panelden kaldırır (ertelenen bildirim "silindi" sayılmaz)
+    // Bildirimi silmeden panelden kaldırır. Kısa süre ertelenir; süre dolunca bildirim
+    // geri çıkar, listener güncel hâlini okur ve tekrar erteler.
     private fun hideNow(sbn: StatusBarNotification) {
         try {
-            snoozeNotification(sbn.key, 24L * 60 * 60 * 1000)
+            snoozeNotification(sbn.key, SNOOZE_MS)
         } catch (e: Exception) {
             // gizlenemezse bildirim panelde kalır
         }
@@ -109,9 +114,17 @@ class DmListener : NotificationListenerService() {
             // Eylemler kaydedildi, artık bildirimi paneldan gizleyebiliriz
             if (hide) hideNow(sbn)
 
-            val store = Store.get(this)
             val style = NotificationCompat.MessagingStyle
                 .extractMessagingStyleFromNotification(n)
+
+            // Bildirimde yeni bir şey yoksa (sadece erteleme döngüsü geri çıktıysa) tekrar işleme
+            val lastMsg = style?.messages?.lastOrNull()
+            val sig = "${style?.messages?.size}|${lastMsg?.timestamp}|" +
+                "${lastMsg?.text}|${n.extras.getCharSequence(Notification.EXTRA_TEXT)}"
+            if (lastSig[sbn.key] == sig) return
+            lastSig[sbn.key] = sig
+
+            val store = Store.get(this)
             val me = style?.user?.name?.toString()
 
             if (style != null && style.messages.isNotEmpty()) {

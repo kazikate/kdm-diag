@@ -1,4 +1,3 @@
-
 package com.kdm.wear
 
 import android.content.Intent
@@ -38,11 +37,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -70,14 +68,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathOperation
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -97,9 +90,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
@@ -108,6 +99,7 @@ import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ColorScheme
+import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -122,7 +114,6 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.Random
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -131,9 +122,14 @@ import kotlin.math.sqrt
 // true yaparsan WhatsApp yeşili kullanılır, false ise saatin Material You rengi
 private const val WHATSAPP_COLORS = false
 
+private const val IDLE = 0
+private const val TYPING = 1
+private const val REVIEW = 2
+
 private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 private val receivedBg = Color(0xFF26282B)
 private val metaGray = Color(0xFF9AA0A6)
+private val neutralBtn = Color(0xFF3A3D41)
 
 @Composable
 private fun sentBg(): Color =
@@ -284,7 +280,7 @@ fun ChatListScreen() {
                         .fillMaxWidth()
                         .transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
-                    icon = { Avatar(c.name, c.thread) },
+                    icon = { Avatar(c.name, c.thread, 48.dp) },
                     label = {
                         Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
@@ -310,15 +306,16 @@ fun ConversationScreen(chat: WChat) {
     val screenHpx = with(density) { config.screenHeightDp.dp.toPx() }
 
     val state = rememberTransformingLazyColumnState()
-    var typing by remember { mutableStateOf(false) }
+    var mode by remember { mutableIntStateOf(IDLE) }
     var text by remember { mutableStateOf("") }
     var focusOnOpen by remember { mutableStateOf(true) }
     var burstTick by remember { mutableIntStateOf(0) }
     val openedTs = remember { chat.msgs.lastOrNull()?.ts ?: 0L }
     val lastReceived = chat.msgs.lastOrNull { !it.mine }
 
-    BackHandler(enabled = typing) {
-        typing = false
+    BackHandler(enabled = mode != IDLE) {
+        mode = IDLE
+        text = ""
         keyboard?.hide()
     }
 
@@ -330,8 +327,7 @@ fun ConversationScreen(chat: WChat) {
             ?.firstOrNull()
         if (!said.isNullOrBlank()) {
             text = said
-            focusOnOpen = false
-            typing = true
+            mode = REVIEW
         }
     }
 
@@ -355,7 +351,7 @@ fun ConversationScreen(chat: WChat) {
         if (t.isNotEmpty()) {
             WatchState.sendReply(ctx, chat.thread, t)
             text = ""
-            typing = false
+            mode = IDLE
             keyboard?.hide()
         }
     }
@@ -379,6 +375,10 @@ fun ConversationScreen(chat: WChat) {
             }
             prevLastTs = lastTs
         }
+    }
+    // Ses önizlemesi açılınca sona git
+    LaunchedEffect(mode) {
+        if (mode == REVIEW) state.animateScrollToItem(chat.msgs.size + 1)
     }
 
     // Durum yazısı: bir süre sonra kaybolur
@@ -408,17 +408,64 @@ fun ConversationScreen(chat: WChat) {
         }
     }
 
-    ScreenScaffold(scrollState = state) { padding ->
+    ScreenScaffold(
+        scrollState = state,
+        edgeButton = {
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = {
+                    (fadeIn() + scaleIn(initialScale = 0.9f)) togetherWith
+                        (fadeOut() + scaleOut(targetScale = 0.9f))
+                },
+                label = "edge"
+            ) { md ->
+                when (md) {
+                    IDLE -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        PressCircle(onClick = { launchSpeech() }) { MicIcon(dockIcon()) }
+                        Spacer(Modifier.height(4.dp))
+                        EdgeButton(onClick = {
+                            focusOnOpen = true
+                            mode = TYPING
+                        }) { Text("Yaz") }
+                    }
+                    REVIEW -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PressCircle(
+                                onClick = {
+                                    text = ""
+                                    mode = IDLE
+                                },
+                                color = neutralBtn
+                            ) { CloseIcon(Color.White) }
+                            Spacer(Modifier.width(12.dp))
+                            PressCircle(
+                                onClick = {
+                                    focusOnOpen = true
+                                    mode = TYPING
+                                },
+                                color = neutralBtn
+                            ) { KeyboardIcon(Color.White) }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        EdgeButton(onClick = { send() }) { Text("Gönder") }
+                    }
+                    else -> Spacer(Modifier.height(1.dp))
+                }
+            }
+        }
+    ) { padding ->
         val dir = LocalLayoutDirection.current
         val listPadding = PaddingValues(
             start = padding.calculateStartPadding(dir),
             top = padding.calculateTopPadding(),
             end = padding.calculateEndPadding(dir),
-            bottom = padding.calculateBottomPadding() + 56.dp
+            bottom = padding.calculateBottomPadding() + (if (mode == TYPING) 56.dp else 0.dp)
         )
-        Box(Modifier.fillMaxSize()) {
-            DoodleBackground(Modifier.fillMaxSize())
-
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
             TransformingLazyColumn(state = state, contentPadding = listPadding) {
                 item {
                     Row(
@@ -459,20 +506,33 @@ fun ConversationScreen(chat: WChat) {
                         }
                     )
                 }
+                if (mode == REVIEW) {
+                    item {
+                        Box(Modifier.graphicsLayer { alpha = 0.7f }) {
+                            Bubble(
+                                m = WMsg("Ben", text, System.currentTimeMillis(), true, false),
+                                isNew = true,
+                                screenWpx = screenWpx,
+                                screenHpx = screenHpx,
+                                onDoubleTap = {}
+                            )
+                        }
+                    }
+                }
             }
 
             AnimatedVisibility(
                 visible = st.isNotEmpty(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 64.dp),
+                    .padding(bottom = 104.dp),
                 enter = fadeIn() + scaleIn(initialScale = 0.8f),
                 exit = fadeOut() + scaleOut(targetScale = 0.8f)
             ) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF3A3D41))
+                        .background(neutralBtn)
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
@@ -485,32 +545,18 @@ fun ConversationScreen(chat: WChat) {
                 }
             }
 
-            AnimatedContent(
-                targetState = typing,
+            AnimatedVisibility(
+                visible = mode == TYPING,
                 modifier = Modifier.align(Alignment.BottomCenter),
-                transitionSpec = {
-                    (fadeIn() + scaleIn(initialScale = 0.85f)) togetherWith
-                        (fadeOut() + scaleOut(targetScale = 0.85f))
-                },
-                label = "bar"
-            ) { isTyping ->
-                if (isTyping) {
-                    TypingBar(
-                        text = text,
-                        onText = { text = it },
-                        focusOnOpen = focusOnOpen,
-                        onSend = { send() }
-                    )
-                } else {
-                    DockBar(
-                        screenRadiusPx = min(screenWpx, screenHpx) / 2f,
-                        onMic = { launchSpeech() },
-                        onKeyboard = {
-                            focusOnOpen = true
-                            typing = true
-                        }
-                    )
-                }
+                enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                exit = fadeOut() + scaleOut(targetScale = 0.85f)
+            ) {
+                TypingBar(
+                    text = text,
+                    onText = { text = it },
+                    focusOnOpen = focusOnOpen,
+                    onSend = { send() }
+                )
             }
 
             if (burst.value > 0.01f) {
@@ -543,6 +589,7 @@ fun Bubble(
     val mine = m.mine
     val density = LocalDensity.current
     val marginPx = with(density) { 10.dp.toPx() }
+    val maxInsetPx = with(density) { 20.dp.toPx() }
     val maxW = with(density) { (screenWpx * 0.76f).toDp() }
 
     val edgeScale = remember { mutableFloatStateOf(1f) }
@@ -590,17 +637,25 @@ fun Bubble(
             modifier = Modifier
                 .widthIn(max = maxW)
                 .onGloballyPositioned { c ->
-                    // Yuvarlak ekranın kenarına göre içeri kaydır ve küçült
                     val pos = c.positionInRoot()
+                    val h = c.size.height.toFloat()
                     val mid = screenHpx / 2f
-                    val dy = max(abs(pos.y - mid), abs(pos.y + c.size.height - mid))
                     val r = screenWpx / 2f
-                    val cl = min(dy, r * 0.985f)
-                    val chord = sqrt(r * r - cl * cl)
-                    edgeInset.floatValue = max(0f, r - chord - marginPx)
-                    val t = dy / r
-                    edgeScale.floatValue = 1f - 0.2f * smooth(0.6f, 1.0f, t)
-                    edgeAlpha.floatValue = 1f - 0.65f * smooth(0.85f, 1.05f, t)
+                    if (h > screenHpx * 0.4f) {
+                        // Uzun balonlarda efekt yok: yer değiştirme ve sönme olmasın
+                        edgeInset.floatValue = 0f
+                        edgeScale.floatValue = 1f
+                        edgeAlpha.floatValue = 1f
+                    } else {
+                        val dyCenter = abs(pos.y + h / 2f - mid)
+                        val dyEdge = max(abs(pos.y - mid), abs(pos.y + h - mid))
+                        val cl = min(dyEdge, r * 0.97f)
+                        val chord = sqrt(r * r - cl * cl)
+                        edgeInset.floatValue = min(max(0f, r - chord - marginPx), maxInsetPx)
+                        val t = dyCenter / r
+                        edgeScale.floatValue = 1f - 0.12f * smooth(0.65f, 1.0f, t)
+                        edgeAlpha.floatValue = 1f - 0.45f * smooth(0.9f, 1.1f, t)
+                    }
                 }
                 .graphicsLayer {
                     val s = edgeScale.floatValue * (0.6f + 0.4f * appear.value) * pressScale
@@ -683,91 +738,7 @@ fun LikeChip(modifier: Modifier = Modifier) {
     }
 }
 
-// ---------- Alt çubuk (mikrofon + klavye tek parça) ----------
-
-class ScreenHugShape(
-    private val screenRadiusPx: Float,
-    private val insetPx: Float,
-    private val topRadiusPx: Float
-) : Shape {
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density
-    ): Outline {
-        val rect = Path().apply {
-            addRoundRect(
-                RoundRect(
-                    0f, 0f, size.width, size.height,
-                    topLeftCornerRadius = CornerRadius(topRadiusPx),
-                    topRightCornerRadius = CornerRadius(topRadiusPx),
-                    bottomRightCornerRadius = CornerRadius.Zero,
-                    bottomLeftCornerRadius = CornerRadius.Zero
-                )
-            )
-        }
-        val r = screenRadiusPx - insetPx
-        val topFromCenter = screenRadiusPx - insetPx - size.height
-        val circle = Path().apply {
-            addOval(
-                Rect(
-                    Offset(size.width / 2f - r, -topFromCenter - r),
-                    Size(r * 2f, r * 2f)
-                )
-            )
-        }
-        return Outline.Generic(Path.combine(PathOperation.Intersect, rect, circle))
-    }
-}
-
-@Composable
-fun DockBar(screenRadiusPx: Float, onMic: () -> Unit, onKeyboard: () -> Unit) {
-    val density = LocalDensity.current
-    val shape = remember(screenRadiusPx) {
-        ScreenHugShape(
-            screenRadiusPx = screenRadiusPx,
-            insetPx = with(density) { 4.dp.toPx() },
-            topRadiusPx = with(density) { 18.dp.toPx() }
-        )
-    }
-    Row(
-        modifier = Modifier
-            .padding(bottom = 4.dp)
-            .width(170.dp)
-            .height(48.dp)
-            .clip(shape)
-    ) {
-        DockHalf(onMic, Modifier.weight(1f)) { MicIcon(dockIcon()) }
-        Spacer(Modifier.width(2.dp))
-        DockHalf(onKeyboard, Modifier.weight(1f)) { KeyboardIcon(dockIcon()) }
-    }
-}
-
-@Composable
-fun DockHalf(onClick: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
-    val src = remember { MutableInteractionSource() }
-    val pressed by src.collectIsPressedAsState()
-    val s by animateFloatAsState(
-        targetValue = if (pressed) 0.8f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "dock"
-    )
-    Box(
-        modifier = modifier
-            .fillMaxHeight()
-            .background(dockColor().copy(alpha = if (pressed) 0.8f else 1f))
-            .clickable(interactionSource = src, indication = null, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(Modifier.graphicsLayer {
-            scaleX = s
-            scaleY = s
-        }) { content() }
-    }
-}
+// ---------- Yazma çubuğu ----------
 
 @Composable
 fun TypingBar(
@@ -790,12 +761,12 @@ fun TypingBar(
         }
     }
     Row(
-        modifier = Modifier.padding(bottom = 12.dp),
+        modifier = Modifier.padding(bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .width(122.dp)
+                .width(116.dp)
                 .heightIn(min = 42.dp)
                 .clip(RoundedCornerShape(21.dp))
                 .background(receivedBg)
@@ -822,12 +793,17 @@ fun TypingBar(
             )
         }
         Spacer(Modifier.width(6.dp))
-        SendButton(onSend)
+        PressCircle(onClick = onSend, size = 42.dp) { SendIcon(dockIcon()) }
     }
 }
 
 @Composable
-fun SendButton(onClick: () -> Unit) {
+fun PressCircle(
+    onClick: () -> Unit,
+    color: Color = dockColor(),
+    size: Dp = 40.dp,
+    content: @Composable () -> Unit
+) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val s by animateFloatAsState(
@@ -836,21 +812,21 @@ fun SendButton(onClick: () -> Unit) {
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
         ),
-        label = "send"
+        label = "circle"
     )
     Box(
         modifier = Modifier
-            .size(42.dp)
+            .size(size)
             .graphicsLayer {
                 scaleX = s
                 scaleY = s
             }
             .clip(CircleShape)
-            .background(dockColor())
+            .background(color)
             .clickable(interactionSource = src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        SendIcon(dockIcon())
+        content()
     }
 }
 
@@ -888,7 +864,7 @@ fun MicIcon(color: Color, modifier: Modifier = Modifier.size(22.dp)) {
 }
 
 @Composable
-fun KeyboardIcon(color: Color, modifier: Modifier = Modifier.size(24.dp)) {
+fun KeyboardIcon(color: Color, modifier: Modifier = Modifier.size(22.dp)) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
@@ -920,6 +896,29 @@ fun KeyboardIcon(color: Color, modifier: Modifier = Modifier.size(24.dp)) {
 }
 
 @Composable
+fun CloseIcon(color: Color, modifier: Modifier = Modifier.size(18.dp)) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.12f
+        drawLine(
+            color,
+            Offset(w * 0.2f, h * 0.2f),
+            Offset(w * 0.8f, h * 0.8f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color,
+            Offset(w * 0.8f, h * 0.2f),
+            Offset(w * 0.2f, h * 0.8f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
 fun SendIcon(color: Color, modifier: Modifier = Modifier.size(20.dp)) {
     Canvas(modifier) {
         val w = size.width
@@ -932,64 +931,5 @@ fun SendIcon(color: Color, modifier: Modifier = Modifier.size(20.dp)) {
             close()
         }
         drawPath(p, color)
-    }
-}
-
-// ---------- WhatsApp tarzı arka plan deseni ----------
-
-@Composable
-fun DoodleBackground(modifier: Modifier = Modifier) {
-    val color = Color.White.copy(alpha = 0.05f)
-    Canvas(modifier) {
-        val step = 34.dp.toPx()
-        val rnd = Random(7)
-        val sw = 1.2.dp.toPx()
-        var y = 8.dp.toPx()
-        var row = 0
-        while (y < size.height) {
-            var x = (if (row % 2 == 0) 6.dp else 22.dp).toPx()
-            while (x < size.width) {
-                val c = Offset(
-                    x + (rnd.nextFloat() - 0.5f) * 10.dp.toPx(),
-                    y + (rnd.nextFloat() - 0.5f) * 10.dp.toPx()
-                )
-                val r = 5.dp.toPx()
-                when (rnd.nextInt(5)) {
-                    0 -> drawCircle(color, r, c, style = Stroke(sw))
-                    1 -> {
-                        drawLine(color, Offset(c.x - r, c.y), Offset(c.x + r, c.y), sw)
-                        drawLine(color, Offset(c.x, c.y - r), Offset(c.x, c.y + r), sw)
-                    }
-                    2 -> drawRoundRect(
-                        color,
-                        topLeft = Offset(c.x - r, c.y - r),
-                        size = Size(r * 2, r * 2),
-                        cornerRadius = CornerRadius(3.dp.toPx()),
-                        style = Stroke(sw)
-                    )
-                    3 -> {
-                        val p = Path().apply {
-                            moveTo(c.x, c.y - r)
-                            lineTo(c.x + r, c.y + r)
-                            lineTo(c.x - r, c.y + r)
-                            close()
-                        }
-                        drawPath(p, color, style = Stroke(sw))
-                    }
-                    else -> drawArc(
-                        color,
-                        startAngle = 200f,
-                        sweepAngle = 140f,
-                        useCenter = false,
-                        topLeft = Offset(c.x - r, c.y - r),
-                        size = Size(r * 2, r * 2),
-                        style = Stroke(sw, cap = StrokeCap.Round)
-                    )
-                }
-                x += step
-            }
-            y += step * 0.8f
-            row++
-        }
     }
 }

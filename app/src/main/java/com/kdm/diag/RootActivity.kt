@@ -3,6 +3,7 @@ package com.kdm.diag
 import android.app.Activity
 import android.os.Bundle
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -10,6 +11,7 @@ import android.widget.TextView
 class RootActivity : Activity() {
 
     private lateinit var out: TextView
+    private lateinit var pkg: EditText
 
     private fun su(cmd: String): String {
         return try {
@@ -28,6 +30,10 @@ class RootActivity : Activity() {
         }.start()
     }
 
+    private fun hideOn(): Boolean =
+        getSharedPreferences(DmListener.PREFS, MODE_PRIVATE)
+            .getBoolean(DmListener.KEY_HIDE, false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val pad = (16 * resources.displayMetrics.density).toInt()
@@ -40,14 +46,31 @@ class RootActivity : Activity() {
             setTextIsSelectable(true)
             text = "Root araçları. Root izni isteği çıkarsa onay ver."
         }
-
-        fun btn(label: String, onClick: () -> Unit) {
-            root.addView(Button(this).apply {
-                text = label
-                setOnClickListener { onClick() }
-            })
+        pkg = EditText(this).apply {
+            setText("com.instagram.android")
+            hint = "paket adı"
         }
 
+        fun btn(label: String, onClick: (Button) -> Unit): Button {
+            val b = Button(this).apply { text = label }
+            b.setOnClickListener { onClick(b) }
+            root.addView(b)
+            return b
+        }
+
+        fun hideLabel() =
+            "Resmi bildirimi panelden gizle: " + (if (hideOn()) "AÇIK" else "KAPALI")
+
+        btn(hideLabel()) { b ->
+            val now = !hideOn()
+            getSharedPreferences(DmListener.PREFS, MODE_PRIVATE).edit()
+                .putBoolean(DmListener.KEY_HIDE, now).apply()
+            b.text = hideLabel()
+            out.append(
+                "\nGizleme " + (if (now) "açıldı. Yeni gelen DM bildirimlerine uygulanır."
+                else "kapandı.") + "\n"
+            )
+        }
         btn("Root testi") { run("id", "id") }
         btn("Bildirim erişimini otomatik ver") {
             run(
@@ -64,13 +87,25 @@ class RootActivity : Activity() {
                     "am set-standby-bucket com.kdm.diag active; echo tamam"
             )
         }
-        btn("Instagram klasörünü incele (sadece dosya adları)") {
-            run(
-                "instagram dosyaları",
-                "ls -la /data/data/com.instagram.android/ ; " +
-                    "echo ---databases--- ; " +
-                    "ls -la /data/data/com.instagram.android/databases/"
-            )
+        btn("Instagram/Piko paketlerini bul") {
+            run("paketler", "pm list packages | grep -iE 'insta|piko'")
+        }
+
+        root.addView(pkg)
+        btn("Paket klasörünü incele (sadece dosya adları)") {
+            val p = pkg.text.toString().trim()
+            if (!Regex("[A-Za-z0-9._]+").matches(p)) {
+                out.append("\nGeçersiz paket adı\n")
+            } else {
+                run(
+                    "$p klasörü",
+                    "ls -la /data/data/$p/ ; echo ---databases--- ; " +
+                        "ls -la /data/data/$p/databases/ ; echo ---baslik--- ; " +
+                        "for f in /data/data/$p/databases/*; do " +
+                        "echo \"\$f \$(stat -c %s \"\$f\" 2>/dev/null) " +
+                        "\$(head -c 15 \"\$f\" 2>/dev/null | tr -c '[:print:]' '.')\"; done"
+                )
+            }
         }
 
         root.addView(

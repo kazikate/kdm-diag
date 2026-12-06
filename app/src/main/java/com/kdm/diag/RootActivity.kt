@@ -25,7 +25,7 @@ class RootActivity : Activity() {
     private fun run(title: String, cmd: String) {
         out.append("\n> $title\n")
         Thread {
-            val r = su(cmd).take(6000)
+            val r = su(cmd).take(12000)
             runOnUiThread { out.append(r + "\n") }
         }.start()
     }
@@ -125,6 +125,28 @@ class RootActivity : Activity() {
             )
         }
 
+        btn("DM veritabanı adayları (kutudaki paket)") {
+            val p = pkg.text.toString().trim()
+            if (!Regex("[A-Za-z0-9._]+").matches(p)) {
+                out.append("\nGeçersiz paket adı\n")
+            } else {
+                run(
+                    "$p DM adayları",
+                    "P=$p; B=/proc/1/root/data/data/\$P; " +
+                        "echo ---adaylar---; " +
+                        "find \"\$B\" -type f \\( -iname '*msys*' -o -iname '*direct*' " +
+                        "-o -iname '*thread*' -o -iname '*messag*' -o -iname '*inbox*' " +
+                        "-o -iname '*mailbox*' \\) 2>/dev/null | " +
+                        "grep -vE -- '-(wal|shm|journal)\$' | head -40 | " +
+                        "while read f; do echo \"\$f \$(stat -c %s \"\$f\" 2>/dev/null) " +
+                        "\$(head -c 15 \"\$f\" 2>/dev/null | tr -c '[:print:]' '.')\"; done; " +
+                        "echo ---diger veritabanlari---; " +
+                        "ls \"\$B/databases\" | grep -vE -- '-(wal|shm|journal)\$' | " +
+                        "grep -viE 'clips_|content_filter|dcp_|crypto_db|GalleryMedia'"
+                )
+            }
+        }
+
         btn("Paketin verisi nerede? (kutudaki paket adı)") {
             val p = pkg.text.toString().trim()
             if (!Regex("[A-Za-z0-9._]+").matches(p)) {
@@ -155,10 +177,12 @@ class RootActivity : Activity() {
                     "P=$p; for base in /data/data /data/user/0 /proc/1/root/data/data " +
                         "/proc/1/root/data/user/0 /data_mirror/data_ce/null/0; do " +
                         "if [ -d \"\$base/\$P\" ]; then " +
-                        "echo \"KLASOR: \$base/\$P\"; ls -la \"\$base/\$P/\"; " +
-                        "echo ---databases---; ls -la \"\$base/\$P/databases/\"; " +
+                        "echo \"KLASOR: \$base/\$P\"; " +
+                        "echo ---databases-wal-shm-haric---; " +
+                        "ls -la \"\$base/\$P/databases/\" | grep -vE -- '-(wal|shm|journal)\$'; " +
                         "echo ---baslik---; " +
                         "for f in \"\$base/\$P/databases/\"*; do " +
+                        "case \"\$f\" in *-wal|*-shm|*-journal) continue;; esac; " +
                         "echo \"\$f \$(stat -c %s \"\$f\" 2>/dev/null) " +
                         "\$(head -c 15 \"\$f\" 2>/dev/null | tr -c '[:print:]' '.')\"; done; " +
                         "FOUND=1; break; fi; done; " +

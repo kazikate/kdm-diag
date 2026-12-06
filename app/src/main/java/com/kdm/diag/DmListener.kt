@@ -11,18 +11,54 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 class DmListener : NotificationListenerService() {
 
     companion object {
         const val PREFS = "kdm"
-        const val KEY_HIDE = "hide_original"
+        // 0 = kapalı, 3 = tıklanmış gibi göster (root)
+        const val KEY_MODE = "hide_mode"
+        private const val IG = "com.instagram.android"
 
         private val actions = ConcurrentHashMap<String, Notification.Action>()
         private val likes = ConcurrentHashMap<String, Notification.Action>()
         private val likeRegex = Regex("like|be[gğ]en|heart", RegexOption.IGNORE_CASE)
+        @Volatile
+        private var lastKey: String? = null
         var onChange: (() -> Unit)? = null
+
+        // ---- olay günlüğü (mesaj içeriği yok) ----
+        private val logBuf = ArrayDeque<String>()
+        private val logFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+        @Synchronized
+        fun dlog(s: String) {
+            logBuf.addLast(logFmt.format(Date()) + " " + s)
+            while (logBuf.size > 200) logBuf.removeFirst()
+        }
+
+        @Synchronized
+        fun logText(n: Int = 60): String = logBuf.toList().takeLast(n).joinToString("\n")
+
+        @Synchronized
+        fun logClear() {
+            logBuf.clear()
+        }
+
+        // Test: son DM bildirimine sistem tıklaması gönderir (Instagram açılmaz)
+        fun clickLastKey(ctx: Context): String {
+            val k = lastKey ?: return "Kayıtlı bildirim yok. Önce bir DM al."
+            return if (RootClickClient.click(ctx, k)) {
+                "Tıklama isteği gönderildi. Günlüğe bak."
+            } else {
+                "Root süreci başlatılamadı. Günlüğe bak."
+            }
+        }
 
         fun sendReply(context: Context, thread: String, text: String): String? {
             val a = actions[thread]
@@ -53,20 +89,21 @@ class DmListener : NotificationListenerService() {
         }
     }
 
-    private fun hideEnabled(): Boolean =
-        getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_HIDE, false)
+    private fun hideMode(): Int =
+        if (getSharedPreferences(PREFS, MODE_PRIVATE).getInt(KEY_MODE, 0) == 3) 3 else 0
 
-    // Bildirimi silmeden panelden kaldırır (ertelenen bildirim "silindi" sayılmaz)
-    private fun hideNow(sbn: StatusBarNotification) {
-        try {
-            snoozeNotification(sbn.key, 24L * 60 * 60 * 1000)
-        } catch (e: Exception) {
-            // gizlenemezse bildirim panelde kalır
-        }
+    private fun shortTag(sbn: StatusBarNotification): String =
+        "id=${sbn.id} tag=..${(sbn.tag ?: "").takeLast(8)}"
+
+    // Sisteme "bildirime tıklandı" bildirir: bildirim kalkar, Instagram'a silme sinyali gitmez
+    private fun clickNow(sbn: StatusBarNotification) {
+        val ok = RootClickClient.click(this, sbn.key)
+        dlog("TIKLAMA " + (if (ok) "istendi " else "GONDERILEMEDI ") + shortTag(sbn))
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        dlog("BAGLANDI")
         try {
             activeNotifications?.forEach { handle(it) }
         } catch (e: Exception) {
@@ -75,17 +112,31 @@ class DmListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName == IG) {
+            dlog("GELDI ${shortTag(sbn)} actions=${sbn.notification.actions?.size ?: 0}")
+        }
         handle(sbn)
     }
 
+    override fun onNotificationRemoved(
+        sbn: StatusBarNotification,
+        rankingMap: NotificationListenerService.RankingMap,
+        reason: Int
+    ) {
+        if (sbn.packageName == IG) {
+            // 1 = tıklama, 2 = kaydırma, 8 = uygulama, 10 = dinleyici (biz)
+            dlog("KALDIRILDI reason=$reason ${shortTag(sbn)}")
+        }
+    }
+
     private fun handle(sbn: StatusBarNotification) {
-        if (sbn.packageName != "com.instagram.android") return
+        if (sbn.packageName != IG) return
         try {
             val n = sbn.notification
-            val hide = hideEnabled()
+            val mode = hideMode()
 
             if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
-                if (hide) hideNow(sbn)
+                if (mode == 3) clickNow(sbn)
                 return
             }
             val tag = sbn.tag ?: return
@@ -94,6 +145,7 @@ class DmListener : NotificationListenerService() {
             val thread = Regex("thread_id:(\\d+)").find(tag)?.groupValues?.get(1) ?: tag
             val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
                 ?: "Instagram"
+            lastKey = sbn.key
 
             val others = ArrayList<Notification.Action>()
             n.actions?.forEach { a ->
@@ -106,8 +158,8 @@ class DmListener : NotificationListenerService() {
             }
             if (like != null) likes[thread] = like
 
-            // Eylemler kaydedildi, artık bildirimi paneldan gizleyebiliriz
-            if (hide) hideNow(sbn)
+            // Eylemler kaydedildi: bildirimi hemen "tıklanmış" yap, paneldeki süreyi kısalt
+            if (mode == 3) clickNow(sbn)
 
             val store = Store.get(this)
             val style = NotificationCompat.MessagingStyle

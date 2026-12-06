@@ -16,6 +16,9 @@ import java.util.concurrent.ConcurrentHashMap
 class DmListener : NotificationListenerService() {
 
     companion object {
+        const val PREFS = "kdm"
+        const val KEY_HIDE = "hide_original"
+
         private val actions = ConcurrentHashMap<String, Notification.Action>()
         private val likes = ConcurrentHashMap<String, Notification.Action>()
         private val likeRegex = Regex("like|be[gğ]en|heart", RegexOption.IGNORE_CASE)
@@ -50,11 +53,41 @@ class DmListener : NotificationListenerService() {
         }
     }
 
+    private fun hideEnabled(): Boolean =
+        getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_HIDE, false)
+
+    // Bildirimi silmeden panelden kaldırır (ertelenen bildirim "silindi" sayılmaz)
+    private fun hideNow(sbn: StatusBarNotification) {
+        try {
+            snoozeNotification(sbn.key, 24L * 60 * 60 * 1000)
+        } catch (e: Exception) {
+            // gizlenemezse bildirim panelde kalır
+        }
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        try {
+            activeNotifications?.forEach { handle(it) }
+        } catch (e: Exception) {
+            // sessizce geç
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        handle(sbn)
+    }
+
+    private fun handle(sbn: StatusBarNotification) {
         if (sbn.packageName != "com.instagram.android") return
         try {
             val n = sbn.notification
-            if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+            val hide = hideEnabled()
+
+            if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
+                if (hide) hideNow(sbn)
+                return
+            }
             val tag = sbn.tag ?: return
             if (!tag.startsWith("direct")) return
 
@@ -72,6 +105,9 @@ class DmListener : NotificationListenerService() {
                 others.firstOrNull { likeRegex.containsMatchIn(it.title?.toString() ?: "") }
             }
             if (like != null) likes[thread] = like
+
+            // Eylemler kaydedildi, artık bildirimi paneldan gizleyebiliriz
+            if (hide) hideNow(sbn)
 
             val store = Store.get(this)
             val style = NotificationCompat.MessagingStyle

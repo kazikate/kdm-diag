@@ -112,6 +112,27 @@ class RootActivity : Activity() {
         }
 
         root.addView(pkg)
+
+        btn("Paketin verisi nerede? (kutudaki paket adı)") {
+            val p = pkg.text.toString().trim()
+            if (!Regex("[A-Za-z0-9._]+").matches(p)) {
+                out.append("\nGeçersiz paket adı\n")
+            } else {
+                run(
+                    "$p nerede",
+                    "pm list users; echo ---paket(her kullanici)---; " +
+                        "for u in \$(pm list users | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*'); do " +
+                        "echo \"kullanici \$u:\"; " +
+                        "pm list packages --user \$u | grep -iE \"$p|piko\"; done; " +
+                        "echo ---paket yollari---; " +
+                        "pm list packages -f | grep -iE \"$p|piko\"; " +
+                        "echo ---klasorler---; " +
+                        "find /data/user /data/user_de -maxdepth 2 " +
+                        "\\( -name \"$p\" -o -iname '*piko*' \\) 2>/dev/null"
+                )
+            }
+        }
+
         btn("Paket klasörünü incele (sadece dosya adları)") {
             val p = pkg.text.toString().trim()
             if (!Regex("[A-Za-z0-9._]+").matches(p)) {

@@ -50,7 +50,7 @@ class RootActivity : Activity() {
             text = "Root araçları. Root izni isteği çıkarsa onay ver."
         }
         pkg = EditText(this).apply {
-            setText("com.instagram.android")
+            setText("com.instagram.android.piko")
             hint = "paket adı"
         }
 
@@ -113,6 +113,18 @@ class RootActivity : Activity() {
 
         root.addView(pkg)
 
+        btn("Mount alanı testi") {
+            run(
+                "mount alanı",
+                "echo \"benim alan: \$(readlink /proc/self/ns/mnt)\"; " +
+                    "echo \"init alani: \$(readlink /proc/1/ns/mnt)\"; " +
+                    "echo \"gorunen data klasoru sayisi: \$(ls /data/data 2>&1 | wc -l)\"; " +
+                    "echo \"init alaninda sayi: \$(ls /proc/1/root/data/data 2>&1 | wc -l)\"; " +
+                    "echo ---init alaninda insta/piko---; " +
+                    "ls /proc/1/root/data/data 2>&1 | grep -iE 'insta|piko'"
+            )
+        }
+
         btn("Paketin verisi nerede? (kutudaki paket adı)") {
             val p = pkg.text.toString().trim()
             if (!Regex("[A-Za-z0-9._]+").matches(p)) {
@@ -120,7 +132,7 @@ class RootActivity : Activity() {
             } else {
                 run(
                     "$p nerede",
-                                        "pm list users; echo ---paket-her-kullanici---; " +
+                    "pm list users; echo ---paket-her-kullanici---; " +
                         "for u in \$(pm list users | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*'); do " +
                         "echo \"kullanici \$u:\"; " +
                         "pm list packages --user \$u | grep -iE \"$p|piko\"; done; " +
@@ -140,11 +152,17 @@ class RootActivity : Activity() {
             } else {
                 run(
                     "$p klasörü",
-                    "ls -la /data/data/$p/ ; echo ---databases--- ; " +
-                        "ls -la /data/data/$p/databases/ ; echo ---baslik--- ; " +
-                        "for f in /data/data/$p/databases/*; do " +
+                    "P=$p; for base in /data/data /data/user/0 /proc/1/root/data/data " +
+                        "/proc/1/root/data/user/0 /data_mirror/data_ce/null/0; do " +
+                        "if [ -d \"\$base/\$P\" ]; then " +
+                        "echo \"KLASOR: \$base/\$P\"; ls -la \"\$base/\$P/\"; " +
+                        "echo ---databases---; ls -la \"\$base/\$P/databases/\"; " +
+                        "echo ---baslik---; " +
+                        "for f in \"\$base/\$P/databases/\"*; do " +
                         "echo \"\$f \$(stat -c %s \"\$f\" 2>/dev/null) " +
-                        "\$(head -c 15 \"\$f\" 2>/dev/null | tr -c '[:print:]' '.')\"; done"
+                        "\$(head -c 15 \"\$f\" 2>/dev/null | tr -c '[:print:]' '.')\"; done; " +
+                        "FOUND=1; break; fi; done; " +
+                        "[ -z \"\$FOUND\" ] && echo hicbir-yolda-bulunamadi"
                 )
             }
         }

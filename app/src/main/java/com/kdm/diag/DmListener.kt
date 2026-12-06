@@ -104,6 +104,7 @@ class DmListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         dlog("BAGLANDI")
+               if (hideMode() == 3) RootClickClient.warmUp(this)
         try {
             activeNotifications?.forEach { handle(it) }
         } catch (e: Exception) {

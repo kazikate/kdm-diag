@@ -120,7 +120,7 @@ class RootActivity : Activity() {
             } else {
                 run(
                     "$p nerede",
-                    "pm list users; echo ---paket(her kullanici)---; " +
+                                        "pm list users; echo ---paket-her-kullanici---; " +
                         "for u in \$(pm list users | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*'); do " +
                         "echo \"kullanici \$u:\"; " +
                         "pm list packages --user \$u | grep -iE \"$p|piko\"; done; " +

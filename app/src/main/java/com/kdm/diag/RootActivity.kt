@@ -30,9 +30,12 @@ class RootActivity : Activity() {
         }.start()
     }
 
-    private fun hideOn(): Boolean =
-        getSharedPreferences(DmListener.PREFS, MODE_PRIVATE)
-            .getBoolean(DmListener.KEY_HIDE, false)
+    private fun mode(): Int =
+        if (getSharedPreferences(DmListener.PREFS, MODE_PRIVATE)
+                .getInt(DmListener.KEY_MODE, 0) == 3
+        ) 3 else 0
+
+    private fun modeLabel(m: Int): String = if (m == 3) "TIKLANMIŞ GİBİ (root)" else "KAPALI"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,17 +61,34 @@ class RootActivity : Activity() {
             return b
         }
 
-        fun hideLabel() =
-            "Resmi bildirimi panelden gizle: " + (if (hideOn()) "AÇIK" else "KAPALI")
+        fun hideLabel() = "Resmi bildirimi gizle: " + modeLabel(mode())
 
+        btn("Son bildirime sistem tıklaması gönder (test)") {
+            out.append("\n" + DmListener.clickLastKey(this) + "\n")
+        }
+        btn("Olay günlüğünü göster") {
+            out.append("\n--- günlük ---\n" + DmListener.logText() + "\n")
+        }
+        btn("Günlüğü temizle") {
+            DmListener.logClear()
+            out.append("\nGünlük temizlendi.\n")
+        }
         btn(hideLabel()) { b ->
-            val now = !hideOn()
+            val next = if (mode() == 3) 0 else 3
             getSharedPreferences(DmListener.PREFS, MODE_PRIVATE).edit()
-                .putBoolean(DmListener.KEY_HIDE, now).apply()
+                .putInt(DmListener.KEY_MODE, next).apply()
             b.text = hideLabel()
             out.append(
-                "\nGizleme " + (if (now) "açıldı. Yeni gelen DM bildirimlerine uygulanır."
-                else "kapandı.") + "\n"
+                "\nGizleme: " + modeLabel(next) + ". Yeni gelen DM bildirimlerine uygulanır.\n"
+            )
+        }
+        btn("Ertelenmiş bildirimleri geri getir (root)") {
+            run(
+                "unsnooze",
+                "dumpsys notification --noredact | " +
+                    "grep -o '[0-9]*|com.instagram.android|[^ ,)]*' | sort -u | " +
+                    "while read k; do echo \"unsnooze: \$k\"; " +
+                    "cmd notification unsnooze \"\$k\" < /dev/null; done; echo bitti"
             )
         }
         btn("Root testi") { run("id", "id") }

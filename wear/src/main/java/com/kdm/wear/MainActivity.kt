@@ -21,7 +21,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -77,6 +79,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -87,6 +92,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,7 +103,6 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.AppScaffold
-import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ColorScheme
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.ListHeader
@@ -244,6 +249,10 @@ fun ChatListScreen() {
     val state = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
     val chats = WatchState.chats
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val screenWpx = with(density) { config.screenWidthDp.dp.toPx() }
+    val screenHpx = with(density) { config.screenHeightDp.dp.toPx() }
 
     ScreenScaffold(scrollState = state) { padding ->
         TransformingLazyColumn(state = state, contentPadding = padding) {
@@ -274,21 +283,79 @@ fun ChatListScreen() {
                 }
             }
             items(chats, key = { it.thread }) { c ->
-                Button(
-                    onClick = { WatchState.openThread = c.thread },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                    icon = { Avatar(c.name, c.thread, 48.dp) },
-                    label = {
-                        Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
-                    secondaryLabel = {
-                        Text(c.last, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                ChatRow(
+                    c = c,
+                    screenWpx = screenWpx,
+                    screenHpx = screenHpx,
+                    onClick = { WatchState.openThread = c.thread }
                 )
             }
+        }
+    }
+}
+
+@Composable
+fun ChatRow(c: WChat, screenWpx: Float, screenHpx: Float, onClick: () -> Unit) {
+    val edgeScale = remember { mutableFloatStateOf(1f) }
+    val edgeAlpha = remember { mutableFloatStateOf(1f) }
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "row"
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .onGloballyPositioned { cc ->
+                val pos = cc.positionInRoot()
+                val h = cc.size.height.toFloat()
+                val mid = screenHpx / 2f
+                val r = screenWpx / 2f
+                val t = abs(pos.y + h / 2f - mid) / r
+                edgeScale.floatValue = 1f - 0.14f * smooth(0.6f, 1.0f, t)
+                edgeAlpha.floatValue = 1f - 0.5f * smooth(0.85f, 1.1f, t)
+            }
+            .graphicsLayer {
+                val s = edgeScale.floatValue * pressScale
+                scaleX = s
+                scaleY = s
+                alpha = edgeAlpha.floatValue
+            }
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            // sol = üst = alt boşluk eşit: profil hapın sol ucuna eş merkezli oturur
+            .padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Avatar(c.name, c.thread, 48.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 14.dp)
+        ) {
+            Text(
+                c.name,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+            Text(
+                c.last,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
+                style = MaterialTheme.typography.bodyMedium
+            )
         }
     }
 }
@@ -304,6 +371,7 @@ fun ConversationScreen(chat: WChat) {
     val config = LocalConfiguration.current
     val screenWpx = with(density) { config.screenWidthDp.dp.toPx() }
     val screenHpx = with(density) { config.screenHeightDp.dp.toPx() }
+    val pillWidth = (config.screenWidthDp * 0.68f).dp
 
     val state = rememberTransformingLazyColumnState()
     var mode by remember { mutableIntStateOf(IDLE) }
@@ -381,6 +449,27 @@ fun ConversationScreen(chat: WChat) {
         if (mode == REVIEW) state.animateScrollToItem(chat.msgs.size + 1)
     }
 
+    // Alttaki yuvarlak düğmeler: eski mesajlara doğru kaydırınca kaybolur,
+    // yeni mesajlara doğru kaydırınca ya da en alta gelince geri gelir
+    var barVisible by remember { mutableStateOf(true) }
+    val nested = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y > 6f) {
+                    barVisible = false
+                } else if (available.y < -6f) {
+                    barVisible = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { state.canScrollForward }.collect { canForward ->
+            barVisible = !canForward
+        }
+    }
+
     // Durum yazısı: bir süre sonra kaybolur
     val st = WatchState.status
     var shownStatus by remember { mutableStateOf("") }
@@ -408,63 +497,19 @@ fun ConversationScreen(chat: WChat) {
         }
     }
 
-    ScreenScaffold(
-        scrollState = state,
-        edgeButton = {
-            AnimatedContent(
-                targetState = mode,
-                transitionSpec = {
-                    (fadeIn() + scaleIn(initialScale = 0.9f)) togetherWith
-                        (fadeOut() + scaleOut(targetScale = 0.9f))
-                },
-                label = "edge"
-            ) { md ->
-                when (md) {
-                    IDLE -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        PressCircle(onClick = { launchSpeech() }) { MicIcon(dockIcon()) }
-                        Spacer(Modifier.height(4.dp))
-                        EdgeButton(onClick = {
-                            focusOnOpen = true
-                            mode = TYPING
-                        }) { Text("Yaz") }
-                    }
-                    REVIEW -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            PressCircle(
-                                onClick = {
-                                    text = ""
-                                    mode = IDLE
-                                },
-                                color = neutralBtn
-                            ) { CloseIcon(Color.White) }
-                            Spacer(Modifier.width(12.dp))
-                            PressCircle(
-                                onClick = {
-                                    focusOnOpen = true
-                                    mode = TYPING
-                                },
-                                color = neutralBtn
-                            ) { KeyboardIcon(Color.White) }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        EdgeButton(onClick = { send() }) { Text("Gönder") }
-                    }
-                    else -> Spacer(Modifier.height(1.dp))
-                }
-            }
-        }
-    ) { padding ->
+    ScreenScaffold(scrollState = state) { padding ->
         val dir = LocalLayoutDirection.current
         val listPadding = PaddingValues(
             start = padding.calculateStartPadding(dir),
             top = padding.calculateTopPadding(),
             end = padding.calculateEndPadding(dir),
-            bottom = padding.calculateBottomPadding() + (if (mode == TYPING) 56.dp else 0.dp)
+            bottom = padding.calculateBottomPadding() + (if (mode == IDLE) 56.dp else 108.dp)
         )
         Box(
             Modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .nestedScroll(nested)
         ) {
             TransformingLazyColumn(state = state, contentPadding = listPadding) {
                 item {
@@ -521,11 +566,12 @@ fun ConversationScreen(chat: WChat) {
                 }
             }
 
+            // Durum yazısı
             AnimatedVisibility(
                 visible = st.isNotEmpty(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 104.dp),
+                    .padding(bottom = 70.dp),
                 enter = fadeIn() + scaleIn(initialScale = 0.8f),
                 exit = fadeOut() + scaleOut(targetScale = 0.8f)
             ) {
@@ -545,18 +591,73 @@ fun ConversationScreen(chat: WChat) {
                 }
             }
 
+            // Boştayken: mikrofon + klavye, yan yana iki küçük yuvarlak düğme
             AnimatedVisibility(
-                visible = mode == TYPING,
+                visible = mode == IDLE && barVisible,
                 modifier = Modifier.align(Alignment.BottomCenter),
-                enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                exit = fadeOut() + scaleOut(targetScale = 0.85f)
+                enter = fadeIn() + scaleIn(initialScale = 0.6f) + slideInVertically { it },
+                exit = fadeOut() + scaleOut(targetScale = 0.6f) + slideOutVertically { it }
             ) {
-                TypingBar(
-                    text = text,
-                    onText = { text = it },
-                    focusOnOpen = focusOnOpen,
-                    onSend = { send() }
-                )
+                Row(
+                    modifier = Modifier.padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PressCircle(onClick = { launchSpeech() }, size = 44.dp) {
+                        MicIcon(dockIcon())
+                    }
+                    PressCircle(
+                        onClick = {
+                            focusOnOpen = true
+                            mode = TYPING
+                        },
+                        size = 44.dp
+                    ) {
+                        KeyboardIcon(dockIcon())
+                    }
+                }
+            }
+
+            // Yazarken / ses önizlemesinde: üstte kutu ya da düğmeler, altta Gönder edge button
+            AnimatedVisibility(
+                visible = mode != IDLE,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 }
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (mode == TYPING) {
+                        TypingPill(
+                            text = text,
+                            onText = { text = it },
+                            focusOnOpen = focusOnOpen,
+                            onSend = { send() },
+                            width = pillWidth
+                        )
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PressCircle(
+                                onClick = {
+                                    text = ""
+                                    mode = IDLE
+                                },
+                                color = neutralBtn
+                            ) { CloseIcon(Color.White) }
+                            Spacer(Modifier.width(12.dp))
+                            PressCircle(
+                                onClick = {
+                                    focusOnOpen = true
+                                    mode = TYPING
+                                },
+                                color = neutralBtn
+                            ) { KeyboardIcon(Color.White) }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    EdgeButton(
+                        onClick = { send() },
+                        enabled = text.isNotBlank()
+                    ) { Text("Gönder") }
+                }
             }
 
             if (burst.value > 0.01f) {
@@ -738,14 +839,15 @@ fun LikeChip(modifier: Modifier = Modifier) {
     }
 }
 
-// ---------- Yazma çubuğu ----------
+// ---------- Yazma kutusu ----------
 
 @Composable
-fun TypingBar(
+fun TypingPill(
     text: String,
     onText: (String) -> Unit,
     focusOnOpen: Boolean,
-    onSend: () -> Unit
+    onSend: () -> Unit,
+    width: Dp
 ) {
     val fr = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -760,43 +862,37 @@ fun TypingBar(
             keyboard?.show()
         }
     }
-    Row(
-        modifier = Modifier.padding(bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Box(
+        modifier = Modifier
+            .width(width)
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(receivedBg)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
-        Box(
+        BasicTextField(
+            value = text,
+            onValueChange = onText,
+            textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+            cursorBrush = SolidColor(Color.White),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { onSend() }),
+            maxLines = 3,
             modifier = Modifier
-                .width(116.dp)
-                .heightIn(min = 42.dp)
-                .clip(RoundedCornerShape(21.dp))
-                .background(receivedBg)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            BasicTextField(
-                value = text,
-                onValueChange = onText,
-                textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-                cursorBrush = SolidColor(Color.White),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() }),
-                maxLines = 3,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(fr),
-                decorationBox = { inner ->
-                    Box {
-                        if (text.isEmpty()) Text("Mesaj", color = metaGray)
-                        inner()
-                    }
+                .fillMaxWidth()
+                .focusRequester(fr),
+            decorationBox = { inner ->
+                Box {
+                    if (text.isEmpty()) Text("Mesaj", color = metaGray)
+                    inner()
                 }
-            )
-        }
-        Spacer(Modifier.width(6.dp))
-        PressCircle(onClick = onSend, size = 42.dp) { SendIcon(dockIcon()) }
+            }
+        )
     }
 }
 
+// Expressive düğme: basınca yuvarlaktan yumuşak köşeli kareye geçer ve sekerek geri döner
 @Composable
 fun PressCircle(
     onClick: () -> Unit,
@@ -807,12 +903,20 @@ fun PressCircle(
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val s by animateFloatAsState(
-        targetValue = if (pressed) 0.82f else 1f,
+        targetValue = if (pressed) 0.86f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
         ),
-        label = "circle"
+        label = "circleScale"
+    )
+    val corner by animateFloatAsState(
+        targetValue = if (pressed) 30f else 50f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "circleCorner"
     )
     Box(
         modifier = Modifier
@@ -821,7 +925,7 @@ fun PressCircle(
                 scaleX = s
                 scaleY = s
             }
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(corner.toInt().coerceIn(0, 50)))
             .background(color)
             .clickable(interactionSource = src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
@@ -915,21 +1019,5 @@ fun CloseIcon(color: Color, modifier: Modifier = Modifier.size(18.dp)) {
             strokeWidth = sw,
             cap = StrokeCap.Round
         )
-    }
-}
-
-@Composable
-fun SendIcon(color: Color, modifier: Modifier = Modifier.size(20.dp)) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val p = Path().apply {
-            moveTo(w * 0.15f, h * 0.12f)
-            lineTo(w * 0.92f, h * 0.5f)
-            lineTo(w * 0.15f, h * 0.88f)
-            lineTo(w * 0.32f, h * 0.5f)
-            close()
-        }
-        drawPath(p, color)
     }
 }

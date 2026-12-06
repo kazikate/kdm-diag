@@ -35,6 +35,10 @@ object RootClickClient {
         }
     }
 
+        fun warmUp(ctx: Context) {
+        ensure(ctx)
+        }
+        
     @Synchronized
     fun click(ctx: Context, key: String): Boolean {
         if (!ensure(ctx)) return false

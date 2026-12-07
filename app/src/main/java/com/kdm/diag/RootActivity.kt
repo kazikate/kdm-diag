@@ -1,17 +1,21 @@
 package com.kdm.diag
 
 import android.app.Activity
+import android.database.DatabaseUtils
+import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
 
 class RootActivity : Activity() {
 
     private lateinit var out: TextView
     private lateinit var pkg: EditText
+    private lateinit var dbName: EditText
 
     private fun su(cmd: String): String {
         return try {
@@ -28,6 +32,56 @@ class RootActivity : Activity() {
             val r = su(cmd).take(12000)
             runOnUiThread { out.append(r + "\n") }
         }.start()
+    }
+
+    // Veritabanını root ile kendi önbelleğimize kopyalar, sadece yapıyı okur, kopyayı siler
+    private fun dbSchema(p: String, f: String): String {
+        val dir = File(cacheDir, "dbcopy")
+        return try {
+            dir.mkdirs()
+            dir.listFiles()?.forEach { it.delete() }
+            val d = dir.absolutePath
+            val src = "/proc/1/root/data/data/$p/databases/$f"
+            val r = su(
+                "for s in '' -wal -shm; do cp \"$src\$s\" \"$d/$f\$s\" 2>/dev/null; done; " +
+                    "chmod 666 \"$d\"/* 2>/dev/null; ls -la \"$d\""
+            )
+            val file = File(dir, f)
+            if (!file.exists()) return "kopya alinamadi:\n$r"
+            val sb = StringBuilder("kopya:\n$r\n")
+            val db = SQLiteDatabase.openDatabase(
+                file.path, null, SQLiteDatabase.OPEN_READWRITE
+            )
+            try {
+                db.rawQuery(
+                    "SELECT name FROM sqlite_master " +
+                        "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val t = c.getString(0)
+                        var n = -1L
+                        try {
+                            n = DatabaseUtils.queryNumEntries(db, "\"$t\"")
+                        } catch (e: Exception) {
+                            // sayılamadı
+                        }
+                        val cols = ArrayList<String>()
+                        db.rawQuery("PRAGMA table_info(\"$t\")", null).use { pc ->
+                            while (pc.moveToNext()) cols.add(pc.getString(1))
+                        }
+                        sb.append("$t ($n satir): ${cols.joinToString(", ")}\n")
+                    }
+                }
+            } finally {
+                db.close()
+            }
+            sb.toString()
+        } catch (e: Exception) {
+            "HATA ($f): ${e.message}"
+        } finally {
+            dir.listFiles()?.forEach { it.delete() }
+        }
     }
 
     private fun mode(): Int =
@@ -52,6 +106,10 @@ class RootActivity : Activity() {
         pkg = EditText(this).apply {
             setText("com.instagram.android.piko")
             hint = "paket adı"
+        }
+        dbName = EditText(this).apply {
+            setText("piko_dm_vault.db")
+            hint = "veritabanı dosya adı"
         }
 
         fun btn(label: String, onClick: (Button) -> Unit): Button {
@@ -112,6 +170,37 @@ class RootActivity : Activity() {
         }
 
         root.addView(pkg)
+        root.addView(dbName)
+
+        btn("Aday DM veritabanlarını tara (tablo yapısı)") {
+            val p = pkg.text.toString().trim()
+            if (!Regex("[A-Za-z0-9._]+").matches(p)) {
+                out.append("\nGeçersiz paket adı\n")
+            } else {
+                out.append("\n> aday veritabanları taranıyor...\n")
+                Thread {
+                    val sb = StringBuilder()
+                    for (f in listOf("piko_dm_vault.db", "direct.db")) {
+                        sb.append("=== $f ===\n").append(dbSchema(p, f)).append("\n")
+                    }
+                    runOnUiThread { out.append(sb.toString().take(12000) + "\n") }
+                }.start()
+            }
+        }
+
+        btn("Tek veritabanının tablo yapısı (dosya adı kutusu)") {
+            val p = pkg.text.toString().trim()
+            val f = dbName.text.toString().trim()
+            if (!Regex("[A-Za-z0-9._]+").matches(p) || !Regex("[A-Za-z0-9._-]+").matches(f)) {
+                out.append("\nGeçersiz paket ya da dosya adı\n")
+            } else {
+                out.append("\n> $f taranıyor...\n")
+                Thread {
+                    val r = dbSchema(p, f)
+                    runOnUiThread { out.append(r.take(12000) + "\n") }
+                }.start()
+            }
+        }
 
         btn("Mount alanı testi") {
             run(
@@ -123,48 +212,6 @@ class RootActivity : Activity() {
                     "echo ---init alaninda insta/piko---; " +
                     "ls /proc/1/root/data/data 2>&1 | grep -iE 'insta|piko'"
             )
-        }
-
-        btn("DM veritabanı adayları (kutudaki paket)") {
-            val p = pkg.text.toString().trim()
-            if (!Regex("[A-Za-z0-9._]+").matches(p)) {
-                out.append("\nGeçersiz paket adı\n")
-            } else {
-                run(
-                    "$p DM adayları",
-                    "P=$p; B=/proc/1/root/data/data/\$P; " +
-                        "echo ---adaylar---; " +
-                        "find \"\$B\" -type f \\( -iname '*msys*' -o -iname '*direct*' " +
-                        "-o -iname '*thread*' -o -iname '*messag*' -o -iname '*inbox*' " +
-                        "-o -iname '*mailbox*' \\) 2>/dev/null | " +
-                        "grep -vE -- '-(wal|shm|journal)\$' | head -40 | " +
-                        "while read f; do echo \"\$f \$(stat -c %s \"\$f\" 2>/dev/null) " +
-                        "\$(head -c 15 \"\$f\" 2>/dev/null | tr -c '[:print:]' '.')\"; done; " +
-                        "echo ---diger veritabanlari---; " +
-                        "ls \"\$B/databases\" | grep -vE -- '-(wal|shm|journal)\$' | " +
-                        "grep -viE 'clips_|content_filter|dcp_|crypto_db|GalleryMedia'"
-                )
-            }
-        }
-
-        btn("Paketin verisi nerede? (kutudaki paket adı)") {
-            val p = pkg.text.toString().trim()
-            if (!Regex("[A-Za-z0-9._]+").matches(p)) {
-                out.append("\nGeçersiz paket adı\n")
-            } else {
-                run(
-                    "$p nerede",
-                    "pm list users; echo ---paket-her-kullanici---; " +
-                        "for u in \$(pm list users | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*'); do " +
-                        "echo \"kullanici \$u:\"; " +
-                        "pm list packages --user \$u | grep -iE \"$p|piko\"; done; " +
-                        "echo ---paket yollari---; " +
-                        "pm list packages -f | grep -iE \"$p|piko\"; " +
-                        "echo ---klasorler---; " +
-                        "find /data/user /data/user_de -maxdepth 2 " +
-                        "\\( -name \"$p\" -o -iname '*piko*' \\) 2>/dev/null"
-                )
-            }
         }
 
         btn("Paket klasörünü incele (sadece dosya adları)") {

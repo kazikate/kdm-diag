@@ -104,7 +104,7 @@ class DmListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         dlog("BAGLANDI")
-               if (hideMode() == 3) RootClickClient.warmUp(this)
+        RootClickClient.warmUp(this)
         try {
             activeNotifications?.forEach { handle(it) }
         } catch (e: Exception) {
@@ -115,6 +115,7 @@ class DmListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == IG) {
             dlog("GELDI ${shortTag(sbn)} actions=${sbn.notification.actions?.size ?: 0}")
+            RootClickClient.warmUp(this)
         }
         handle(sbn)
     }
@@ -142,6 +143,14 @@ class DmListener : NotificationListenerService() {
             }
             val tag = sbn.tag ?: return
             if (!tag.startsWith("direct")) return
+
+            // Hesap kimliğimizi bildirim etiketinden öğren ("direct|<id>;thread_id:...")
+            Regex("direct\\|(\\d+);").find(tag)?.groupValues?.get(1)?.let { id ->
+                val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+                if (prefs.getString("my_id", null) != id) {
+                    prefs.edit().putString("my_id", id).apply()
+                }
+            }
 
             val thread = Regex("thread_id:(\\d+)").find(tag)?.groupValues?.get(1) ?: tag
             val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()

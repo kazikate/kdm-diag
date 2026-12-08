@@ -337,7 +337,10 @@ class RootActivity : Activity() {
                     "cmd notification unsnooze \"\$k\" < /dev/null; done; echo bitti"
             )
         }
-        btn("Root testi") { run("id", "id") }
+                btn("Root testi + izlemeyi başlat") {
+            run("id", "id")
+            RootClickClient.warmUp(this)
+                }
         btn("Bildirim erişimini otomatik ver") {
             run(
                 "allow_listener",

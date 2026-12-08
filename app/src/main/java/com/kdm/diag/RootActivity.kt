@@ -1,9 +1,13 @@
 package com.kdm.diag
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -14,9 +18,15 @@ import java.io.File
 class RootActivity : Activity() {
 
     private lateinit var out: TextView
+    private lateinit var outScroll: ScrollView
     private lateinit var pkg: EditText
     private lateinit var dbName: EditText
     private lateinit var myId: EditText
+
+    private fun say(s: String) {
+        out.append(s)
+        outScroll.post { outScroll.fullScroll(View.FOCUS_DOWN) }
+    }
 
     private fun su(cmd: String): String {
         return try {
@@ -28,23 +38,28 @@ class RootActivity : Activity() {
     }
 
     private fun run(title: String, cmd: String) {
-        out.append("\n> $title\n")
+        say("\n> $title\n")
         Thread {
             val r = su(cmd).take(12000)
-            runOnUiThread { out.append(r + "\n") }
+            runOnUiThread { say(r + "\n") }
         }.start()
     }
 
     // Veritabanını root ile kendi önbelleğimize kopyalar, blok içinde okur, kopyayı siler
-    private fun withDb(p: String, f: String, block: (SQLiteDatabase) -> String): String {
-        val dir = File(cacheDir, "dbcopy")
+    private fun withDb(
+        p: String,
+        f: String,
+        verbose: Boolean = true,
+        block: (SQLiteDatabase) -> String
+    ): String {
+        val dir = File(cacheDir, "dbcopy_$f")
         return try {
             dir.mkdirs()
             dir.listFiles()?.forEach { it.delete() }
             val d = dir.absolutePath
             val src = "/proc/1/root/data/data/$p/databases/$f"
             val r = su(
-                "stat -c '%n %y %s' \"$src\" \"$src-wal\" \"$src-shm\" 2>&1; " +
+                (if (verbose) "stat -c '%n %y %s' \"$src\" \"$src-wal\" \"$src-shm\" 2>&1; " else "") +
                     "for s in '' -wal -shm; do cp \"$src\$s\" \"$d/$f\$s\" 2>/dev/null; done; " +
                     "chmod 666 \"$d\"/* 2>/dev/null"
             )
@@ -54,7 +69,7 @@ class RootActivity : Activity() {
                 file.path, null, SQLiteDatabase.OPEN_READWRITE
             )
             try {
-                "dosya zamanlari:\n$r\n" + block(db)
+                (if (verbose) "dosya zamanlari:\n$r\n" else "") + block(db)
             } finally {
                 db.close()
             }
@@ -64,6 +79,29 @@ class RootActivity : Activity() {
             dir.listFiles()?.forEach { it.delete() }
         }
     }
+
+    private fun lines(db: SQLiteDatabase, sql: String, args: Array<String>? = null): List<String> {
+        val res = ArrayList<String>()
+        try {
+            db.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    val parts = ArrayList<String>()
+                    for (i in 0 until c.columnCount) parts.add(c.getString(i) ?: "null")
+                    res.add(parts.joinToString(" | "))
+                }
+            }
+        } catch (e: Exception) {
+            res.add("HATA: ${e.message}")
+        }
+        return res
+    }
+
+    private fun rows(
+        db: SQLiteDatabase,
+        title: String,
+        sql: String,
+        args: Array<String>? = null
+    ): String = "# $title\n" + lines(db, sql, args).joinToString("\n") + "\n"
 
     // Sadece tablo ve sütun adları, satır sayısı
     private fun dbSchema(p: String, f: String): String = withDb(p, f) { db ->
@@ -91,72 +129,127 @@ class RootActivity : Activity() {
         sb.toString()
     }
 
-    private fun rows(
-        db: SQLiteDatabase,
-        title: String,
-        sql: String,
-        args: Array<String>? = null
-    ): String {
-        val sb = StringBuilder("# $title\n")
-        try {
-            db.rawQuery(sql, args).use { c ->
-                while (c.moveToNext()) {
-                    val parts = ArrayList<String>()
-                    for (i in 0 until c.columnCount) parts.add(c.getString(i) ?: "null")
-                    sb.append(parts.joinToString(" | ")).append("\n")
-                }
+    // Gönderilen mesajların hangi kaynakta, hangi kimlikle durduğunu anlamak için
+    // (mesaj içeriği OKUNMAZ, kullanıcı adları sadece ilk 3 harf)
+    private fun sourceCheck(p: String, id: String): String {
+        val sb = StringBuilder("=== VAULT (piko_dm_vault.db) ===\n")
+        sb.append(
+            withDb(p, "piko_dm_vault.db", false) { db ->
+                val s = StringBuilder()
+                s.append(
+                    rows(
+                        db,
+                        "en cok sohbette gorunen gonderenler: sender_id | sohbet | mesaj | ad",
+                        "SELECT s.sender_id, COUNT(DISTINCT s.thread_id), COUNT(*), " +
+                            "COALESCE(SUBSTR(u.username,1,3) || '***(' || LENGTH(u.username) || ')', '?') " +
+                            "FROM saved_messages s LEFT JOIN user_directory u " +
+                            "ON u.sender_id = s.sender_id " +
+                            "GROUP BY s.sender_id ORDER BY 2 DESC LIMIT 6"
+                    )
+                )
+                s.append(
+                    rows(
+                        db,
+                        "bilinen hesap kimlikleri gonderen olarak: sender_id | adet",
+                        "SELECT sender_id, COUNT(*) FROM saved_messages " +
+                            "WHERE CAST(sender_id AS TEXT) IN " +
+                            "('$id','101482511311886','17844759534150091','17846283339598535'," +
+                            "'64428614090','77902382534') GROUP BY sender_id"
+                    )
+                )
+                s.toString()
             }
-        } catch (e: Exception) {
-            sb.append("HATA: ${e.message}\n")
-        }
+        )
+        sb.append("\n=== DIRECT (direct.db) ===\n")
+        sb.append(
+            withDb(p, "direct.db", false) { db ->
+                val s = StringBuilder()
+                s.append(
+                    rows(
+                        db, "toplam | en eski ts | en yeni ts",
+                        "SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM messages"
+                    )
+                )
+                s.append(
+                    rows(
+                        db, "message sutunu: tip | ilk 2 bayt (hex) | adet",
+                        "SELECT typeof(message), hex(substr(message,1,2)), COUNT(*) " +
+                            "FROM messages GROUP BY 1, 2"
+                    )
+                )
+                s.append(
+                    rows(
+                        db, "message_type dagilimi",
+                        "SELECT message_type, COUNT(*) FROM messages GROUP BY 1 ORDER BY 2 DESC"
+                    )
+                )
+                s.append(
+                    rows(
+                        db, "user_id dagilimi",
+                        "SELECT user_id, COUNT(*) FROM messages GROUP BY 1"
+                    )
+                )
+                s.append(
+                    rows(
+                        db, "JSON anahtarlari (varsa)",
+                        "SELECT DISTINCT j.key FROM messages m, " +
+                            "json_each(CAST(m.message AS TEXT)) j LIMIT 60"
+                    )
+                )
+                s.append(
+                    rows(
+                        db, "JSON user_id = ben ($id): toplam | benim",
+                        "SELECT COUNT(*), SUM(CAST(json_extract(CAST(message AS TEXT), " +
+                            "'\$.user_id') AS TEXT) = ?) FROM messages",
+                        arrayOf(id)
+                    )
+                )
+                s.append(
+                    rows(
+                        db, "son 8 sohbet: thread son 8 hane | mesaj | en yeni ts",
+                        "SELECT SUBSTR(thread_id, -8), COUNT(*), MAX(timestamp) " +
+                            "FROM messages GROUP BY thread_id ORDER BY MAX(timestamp) DESC LIMIT 8"
+                    )
+                )
+                s.toString()
+            }
+        )
         return sb.toString()
     }
 
-    // Mesaj içeriği OKUNMAZ: sadece sayılar, türler, biçimler
-    private fun dbFormat(p: String, id: String): String =
-        withDb(p, "piko_dm_vault.db") { db ->
-            val sb = StringBuilder("simdi (ms): ${System.currentTimeMillis()}\n")
-            sb.append(
-                rows(
-                    db, "toplam | silinmis | en eski ts | en yeni ts",
-                    "SELECT COUNT(*), SUM(is_deleted), MIN(timestamp), MAX(timestamp) " +
-                        "FROM saved_messages"
-                )
-            )
-            sb.append(
-                rows(
-                    db, "tipler: timestamp | thread_id | sender_id | thread_id uzunlugu | adet",
-                    "SELECT typeof(timestamp), typeof(thread_id), typeof(sender_id), " +
-                        "length(thread_id), COUNT(*) FROM saved_messages GROUP BY 1, 2, 3, 4"
-                )
-            )
-            sb.append(
-                rows(
-                    db, "message_type dagilimi",
-                    "SELECT message_type, COUNT(*) FROM saved_messages " +
-                        "GROUP BY message_type ORDER BY 2 DESC"
-                )
-            )
-            sb.append(
-                rows(
-                    db, "benim mesajlarim ($id): adet | en yeni ts",
-                    "SELECT COUNT(*), MAX(timestamp) FROM saved_messages " +
-                        "WHERE CAST(sender_id AS TEXT) = ?",
-                    arrayOf(id)
-                )
-            )
-            sb.append(
-                rows(
-                    db, "son 10 sohbet: thread_id son 8 hane | mesaj | benim | en yeni ts",
-                    "SELECT SUBSTR(thread_id, -8), COUNT(*), " +
-                        "SUM(CASE WHEN CAST(sender_id AS TEXT) = ? THEN 1 ELSE 0 END), " +
-                        "MAX(timestamp) FROM saved_messages " +
-                        "GROUP BY thread_id ORDER BY MAX(timestamp) DESC LIMIT 10",
-                    arrayOf(id)
-                )
-            )
-            sb.toString()
+    // Piko'dan mesaj gönderirken hangi veritabanında ne değiştiğini gösterir (içerik yok)
+    private fun watchChanges(p: String, seconds: Int) {
+        var prev = ""
+        val ticks = seconds / 2
+        for (i in 0..ticks) {
+            val v = withDb(p, "piko_dm_vault.db", false) { db ->
+                lines(db, "SELECT COUNT(*), MAX(timestamp) FROM saved_messages")
+                    .joinToString() + "\n   son3 (id | tip | gonderen | thread son4 | ts): " +
+                    lines(
+                        db,
+                        "SELECT id, message_type, sender_id, SUBSTR(thread_id,-4), timestamp " +
+                            "FROM saved_messages ORDER BY timestamp DESC, id DESC LIMIT 3"
+                    ).joinToString(" ; ")
+            }
+            val d = withDb(p, "direct.db", false) { db ->
+                lines(db, "SELECT COUNT(*), MAX(timestamp) FROM messages")
+                    .joinToString() + "\n   son3 (id | tip | user_id | thread son4 | ts | metin uzunlugu): " +
+                    lines(
+                        db,
+                        "SELECT _id, message_type, user_id, SUBSTR(thread_id,-4), timestamp, " +
+                            "LENGTH(text) FROM messages ORDER BY timestamp DESC, _id DESC LIMIT 3"
+                    ).joinToString(" ; ")
+            }
+            val sig = "VAULT: $v\nDIRECT: $d"
+            if (sig != prev) {
+                val t = i * 2
+                runOnUiThread { say("\n[t+${t}s]\n$sig\n") }
+                prev = sig
+            }
+            Thread.sleep(2000)
         }
+        runOnUiThread { say("\nizleme bitti\n") }
+    }
 
     private fun mode(): Int =
         if (getSharedPreferences(DmListener.PREFS, MODE_PRIVATE)
@@ -167,16 +260,22 @@ class RootActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = (16 * resources.displayMetrics.density).toInt()
+        val density = resources.displayMetrics.density
+        val pad = (12 * density).toInt()
+        val small = (6 * density).toInt()
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad * 3, pad, pad)
+            setPadding(pad, pad * 2, pad, pad)
         }
+
         out = TextView(this).apply {
             textSize = 12f
             setTextIsSelectable(true)
-            text = "Root araçları. Root izni isteği çıkarsa onay ver."
+            text = "Root araçları. Root izni isteği çıkarsa onay ver.\n"
         }
+        outScroll = ScrollView(this).apply { addView(out) }
+
         pkg = EditText(this).apply {
             setText("com.instagram.android.piko")
             hint = "paket adı"
@@ -190,33 +289,44 @@ class RootActivity : Activity() {
             hint = "senin hesap kimliğin (sayı)"
         }
 
+        // Düğmeler kendi kaydırılabilir alanında, çıktı alanı sabit ve büyük
+        val btnBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val btnScroll = ScrollView(this).apply { addView(btnBox) }
+
+        fun styled(b: Button) {
+            b.isAllCaps = false
+            b.textSize = 13f
+            b.minHeight = 0
+            b.minimumHeight = 0
+            b.setPadding(small, small, small, small)
+        }
+
         fun btn(label: String, onClick: (Button) -> Unit): Button {
             val b = Button(this).apply { text = label }
+            styled(b)
             b.setOnClickListener { onClick(b) }
-            root.addView(b)
+            btnBox.addView(b)
             return b
         }
 
         fun hideLabel() = "Resmi bildirimi gizle: " + modeLabel(mode())
 
         btn("Son bildirime sistem tıklaması gönder (test)") {
-            out.append("\n" + DmListener.clickLastKey(this) + "\n")
+            say("\n" + DmListener.clickLastKey(this) + "\n")
         }
         btn("Olay günlüğünü göster") {
-            out.append("\n--- günlük ---\n" + DmListener.logText() + "\n")
+            say("\n--- günlük ---\n" + DmListener.logText() + "\n")
         }
         btn("Günlüğü temizle") {
             DmListener.logClear()
-            out.append("\nGünlük temizlendi.\n")
+            say("\nGünlük temizlendi.\n")
         }
         btn(hideLabel()) { b ->
             val next = if (mode() == 3) 0 else 3
             getSharedPreferences(DmListener.PREFS, MODE_PRIVATE).edit()
                 .putInt(DmListener.KEY_MODE, next).apply()
             b.text = hideLabel()
-            out.append(
-                "\nGizleme: " + modeLabel(next) + ". Yeni gelen DM bildirimlerine uygulanır.\n"
-            )
+            say("\nGizleme: " + modeLabel(next) + ". Yeni gelen DM bildirimlerine uygulanır.\n")
         }
         btn("Ertelenmiş bildirimleri geri getir (root)") {
             run(
@@ -247,36 +357,46 @@ class RootActivity : Activity() {
             run("paketler", "pm list packages | grep -iE 'insta|piko'")
         }
 
-        root.addView(pkg)
-        root.addView(dbName)
-        root.addView(myId)
+        btnBox.addView(pkg)
+        btnBox.addView(dbName)
+        btnBox.addView(myId)
 
-        btn("Vault format kontrolü (içerik okunmaz)") {
+        btn("Gönderilen mesaj kaynağı kontrolü (içerik okunmaz)") {
             val p = pkg.text.toString().trim()
             val id = myId.text.toString().trim()
             if (!Regex("[A-Za-z0-9._]+").matches(p) || !Regex("[0-9]+").matches(id)) {
-                out.append("\nGeçersiz paket adı ya da hesap kimliği\n")
+                say("\nGeçersiz paket adı ya da hesap kimliği\n")
             } else {
-                out.append("\n> vault format kontrolü...\n")
+                say("\n> kaynak kontrolü...\n")
                 Thread {
-                    val r = dbFormat(p, id)
-                    runOnUiThread { out.append(r.take(12000) + "\n") }
+                    val r = sourceCheck(p, id)
+                    runOnUiThread { say(r.take(12000) + "\n") }
                 }.start()
+            }
+        }
+
+        btn("Canlı değişim izle (45 sn): bu sürede Piko'dan mesaj gönder") {
+            val p = pkg.text.toString().trim()
+            if (!Regex("[A-Za-z0-9._]+").matches(p)) {
+                say("\nGeçersiz paket adı\n")
+            } else {
+                say("\n> izleme başladı, şimdi Piko'dan bir mesaj gönder...\n")
+                Thread { watchChanges(p, 45) }.start()
             }
         }
 
         btn("Aday DM veritabanlarını tara (tablo yapısı)") {
             val p = pkg.text.toString().trim()
             if (!Regex("[A-Za-z0-9._]+").matches(p)) {
-                out.append("\nGeçersiz paket adı\n")
+                say("\nGeçersiz paket adı\n")
             } else {
-                out.append("\n> aday veritabanları taranıyor...\n")
+                say("\n> aday veritabanları taranıyor...\n")
                 Thread {
                     val sb = StringBuilder()
                     for (f in listOf("piko_dm_vault.db", "direct.db")) {
                         sb.append("=== $f ===\n").append(dbSchema(p, f)).append("\n")
                     }
-                    runOnUiThread { out.append(sb.toString().take(12000) + "\n") }
+                    runOnUiThread { say(sb.toString().take(12000) + "\n") }
                 }.start()
             }
         }
@@ -285,12 +405,12 @@ class RootActivity : Activity() {
             val p = pkg.text.toString().trim()
             val f = dbName.text.toString().trim()
             if (!Regex("[A-Za-z0-9._]+").matches(p) || !Regex("[A-Za-z0-9._-]+").matches(f)) {
-                out.append("\nGeçersiz paket ya da dosya adı\n")
+                say("\nGeçersiz paket ya da dosya adı\n")
             } else {
-                out.append("\n> $f taranıyor...\n")
+                say("\n> $f taranıyor...\n")
                 Thread {
                     val r = dbSchema(p, f)
-                    runOnUiThread { out.append(r.take(12000) + "\n") }
+                    runOnUiThread { say(r.take(12000) + "\n") }
                 }.start()
             }
         }
@@ -310,7 +430,7 @@ class RootActivity : Activity() {
         btn("Paket klasörünü incele (sadece dosya adları)") {
             val p = pkg.text.toString().trim()
             if (!Regex("[A-Za-z0-9._]+").matches(p)) {
-                out.append("\nGeçersiz paket adı\n")
+                say("\nGeçersiz paket adı\n")
             } else {
                 run(
                     "$p klasörü",
@@ -331,12 +451,28 @@ class RootActivity : Activity() {
             }
         }
 
-        root.addView(
-            ScrollView(this).apply { addView(out) },
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-        )
+        // Çıktı araç çubuğu: temizle / kopyala
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val clearBtn = Button(this).apply {
+            text = "Çıktıyı temizle"
+            styled(this)
+            setOnClickListener { out.text = "" }
+        }
+        val copyBtn = Button(this).apply {
+            text = "Çıktıyı kopyala"
+            styled(this)
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("k-direct", out.text))
+                say("\n(çıktı panoya kopyalandı)\n")
+            }
+        }
+        bar.addView(clearBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(copyBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        root.addView(btnScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(bar)
+        root.addView(outScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.3f))
         setContentView(root)
     }
 }

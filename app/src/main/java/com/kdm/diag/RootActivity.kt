@@ -16,6 +16,7 @@ class RootActivity : Activity() {
     private lateinit var out: TextView
     private lateinit var pkg: EditText
     private lateinit var dbName: EditText
+    private lateinit var myId: EditText
 
     private fun su(cmd: String): String {
         return try {
@@ -34,8 +35,8 @@ class RootActivity : Activity() {
         }.start()
     }
 
-    // Veritabanını root ile kendi önbelleğimize kopyalar, sadece yapıyı okur, kopyayı siler
-    private fun dbSchema(p: String, f: String): String {
+    // Veritabanını root ile kendi önbelleğimize kopyalar, blok içinde okur, kopyayı siler
+    private fun withDb(p: String, f: String, block: (SQLiteDatabase) -> String): String {
         val dir = File(cacheDir, "dbcopy")
         return try {
             dir.mkdirs()
@@ -43,46 +44,119 @@ class RootActivity : Activity() {
             val d = dir.absolutePath
             val src = "/proc/1/root/data/data/$p/databases/$f"
             val r = su(
-                "for s in '' -wal -shm; do cp \"$src\$s\" \"$d/$f\$s\" 2>/dev/null; done; " +
-                    "chmod 666 \"$d\"/* 2>/dev/null; ls -la \"$d\""
+                "stat -c '%n %y %s' \"$src\" \"$src-wal\" \"$src-shm\" 2>&1; " +
+                    "for s in '' -wal -shm; do cp \"$src\$s\" \"$d/$f\$s\" 2>/dev/null; done; " +
+                    "chmod 666 \"$d\"/* 2>/dev/null"
             )
             val file = File(dir, f)
             if (!file.exists()) return "kopya alinamadi:\n$r"
-            val sb = StringBuilder("kopya:\n$r\n")
             val db = SQLiteDatabase.openDatabase(
                 file.path, null, SQLiteDatabase.OPEN_READWRITE
             )
             try {
-                db.rawQuery(
-                    "SELECT name FROM sqlite_master " +
-                        "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-                    null
-                ).use { c ->
-                    while (c.moveToNext()) {
-                        val t = c.getString(0)
-                        var n = -1L
-                        try {
-                            n = DatabaseUtils.queryNumEntries(db, "\"$t\"")
-                        } catch (e: Exception) {
-                            // sayılamadı
-                        }
-                        val cols = ArrayList<String>()
-                        db.rawQuery("PRAGMA table_info(\"$t\")", null).use { pc ->
-                            while (pc.moveToNext()) cols.add(pc.getString(1))
-                        }
-                        sb.append("$t ($n satir): ${cols.joinToString(", ")}\n")
-                    }
-                }
+                "dosya zamanlari:\n$r\n" + block(db)
             } finally {
                 db.close()
             }
-            sb.toString()
         } catch (e: Exception) {
             "HATA ($f): ${e.message}"
         } finally {
             dir.listFiles()?.forEach { it.delete() }
         }
     }
+
+    // Sadece tablo ve sütun adları, satır sayısı
+    private fun dbSchema(p: String, f: String): String = withDb(p, f) { db ->
+        val sb = StringBuilder()
+        db.rawQuery(
+            "SELECT name FROM sqlite_master " +
+                "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val t = c.getString(0)
+                var n = -1L
+                try {
+                    n = DatabaseUtils.queryNumEntries(db, "\"$t\"")
+                } catch (e: Exception) {
+                    // sayılamadı
+                }
+                val cols = ArrayList<String>()
+                db.rawQuery("PRAGMA table_info(\"$t\")", null).use { pc ->
+                    while (pc.moveToNext()) cols.add(pc.getString(1))
+                }
+                sb.append("$t ($n satir): ${cols.joinToString(", ")}\n")
+            }
+        }
+        sb.toString()
+    }
+
+    private fun rows(
+        db: SQLiteDatabase,
+        title: String,
+        sql: String,
+        args: Array<String>? = null
+    ): String {
+        val sb = StringBuilder("# $title\n")
+        try {
+            db.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    val parts = ArrayList<String>()
+                    for (i in 0 until c.columnCount) parts.add(c.getString(i) ?: "null")
+                    sb.append(parts.joinToString(" | ")).append("\n")
+                }
+            }
+        } catch (e: Exception) {
+            sb.append("HATA: ${e.message}\n")
+        }
+        return sb.toString()
+    }
+
+    // Mesaj içeriği OKUNMAZ: sadece sayılar, türler, biçimler
+    private fun dbFormat(p: String, id: String): String =
+        withDb(p, "piko_dm_vault.db") { db ->
+            val sb = StringBuilder("simdi (ms): ${System.currentTimeMillis()}\n")
+            sb.append(
+                rows(
+                    db, "toplam | silinmis | en eski ts | en yeni ts",
+                    "SELECT COUNT(*), SUM(is_deleted), MIN(timestamp), MAX(timestamp) " +
+                        "FROM saved_messages"
+                )
+            )
+            sb.append(
+                rows(
+                    db, "tipler: timestamp | thread_id | sender_id | thread_id uzunlugu | adet",
+                    "SELECT typeof(timestamp), typeof(thread_id), typeof(sender_id), " +
+                        "length(thread_id), COUNT(*) FROM saved_messages GROUP BY 1, 2, 3, 4"
+                )
+            )
+            sb.append(
+                rows(
+                    db, "message_type dagilimi",
+                    "SELECT message_type, COUNT(*) FROM saved_messages " +
+                        "GROUP BY message_type ORDER BY 2 DESC"
+                )
+            )
+            sb.append(
+                rows(
+                    db, "benim mesajlarim ($id): adet | en yeni ts",
+                    "SELECT COUNT(*), MAX(timestamp) FROM saved_messages " +
+                        "WHERE CAST(sender_id AS TEXT) = ?",
+                    arrayOf(id)
+                )
+            )
+            sb.append(
+                rows(
+                    db, "son 10 sohbet: thread_id son 8 hane | mesaj | benim | en yeni ts",
+                    "SELECT SUBSTR(thread_id, -8), COUNT(*), " +
+                        "SUM(CASE WHEN CAST(sender_id AS TEXT) = ? THEN 1 ELSE 0 END), " +
+                        "MAX(timestamp) FROM saved_messages " +
+                        "GROUP BY thread_id ORDER BY MAX(timestamp) DESC LIMIT 10",
+                    arrayOf(id)
+                )
+            )
+            sb.toString()
+        }
 
     private fun mode(): Int =
         if (getSharedPreferences(DmListener.PREFS, MODE_PRIVATE)
@@ -110,6 +184,10 @@ class RootActivity : Activity() {
         dbName = EditText(this).apply {
             setText("piko_dm_vault.db")
             hint = "veritabanı dosya adı"
+        }
+        myId = EditText(this).apply {
+            setText("23423613750")
+            hint = "senin hesap kimliğin (sayı)"
         }
 
         fun btn(label: String, onClick: (Button) -> Unit): Button {
@@ -171,6 +249,21 @@ class RootActivity : Activity() {
 
         root.addView(pkg)
         root.addView(dbName)
+        root.addView(myId)
+
+        btn("Vault format kontrolü (içerik okunmaz)") {
+            val p = pkg.text.toString().trim()
+            val id = myId.text.toString().trim()
+            if (!Regex("[A-Za-z0-9._]+").matches(p) || !Regex("[0-9]+").matches(id)) {
+                out.append("\nGeçersiz paket adı ya da hesap kimliği\n")
+            } else {
+                out.append("\n> vault format kontrolü...\n")
+                Thread {
+                    val r = dbFormat(p, id)
+                    runOnUiThread { out.append(r.take(12000) + "\n") }
+                }.start()
+            }
+        }
 
         btn("Aday DM veritabanlarını tara (tablo yapısı)") {
             val p = pkg.text.toString().trim()
